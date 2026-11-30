@@ -87,12 +87,6 @@ private const val PREFS_NAME = "spencers_native_customer"
 
 private enum class MainTab(val label: String) { Order("Order"), Status("Status"), Profile("Profile") }
 
-private fun safeLatitude(value: Double): Double =
-    value.takeIf { it.isFinite() && it in -90.0..90.0 } ?: 0.0
-
-private fun safeLongitude(value: Double): Double =
-    value.takeIf { it.isFinite() && it in -180.0..180.0 } ?: 0.0
-
 private data class SavedAddress(
     val id: String,
     val label: String,
@@ -107,17 +101,6 @@ private data class SavedAddress(
 ) {
     val displayAddress: String get() = listOf(door, street, area, city, pincode).filter { it.isNotBlank() }.joinToString(", ")
 }
-
-private data class AddressEditorForm(
-    val label: String = "Home",
-    val selectedAddressType: String = "Home",
-    val door: String = "",
-    val street: String = "",
-    val area: String = "",
-    val landmark: String = "",
-    val city: String = "",
-    val pincode: String = "",
-)
 
 private data class CatalogProduct(
     val unitPricePaise: Int = 0,
@@ -148,16 +131,12 @@ private data class CustomerProfile(
     fun selectedAddress(): SavedAddress = savedAddresses.firstOrNull { it.id == selectedAddressId }
         ?: SavedAddress("home", addressLabel, door, street, area, landmark, city, pincode, latitude, longitude)
     fun withAddress(address: SavedAddress): CustomerProfile {
-        val normalized = address.copy(
-            latitude = safeLatitude(address.latitude),
-            longitude = safeLongitude(address.longitude),
-        )
-        val next = (savedAddresses.filterNot { it.id == normalized.id } + normalized).takeLast(4)
+        val next = (savedAddresses.filterNot { it.id == address.id } + address).takeLast(4)
         return copy(
-            door = normalized.door, street = normalized.street, area = normalized.area, landmark = normalized.landmark,
-            city = normalized.city, pincode = normalized.pincode, addressLabel = normalized.label,
-            latitude = normalized.latitude, longitude = normalized.longitude,
-            savedAddresses = next, selectedAddressId = normalized.id,
+            door = address.door, street = address.street, area = address.area, landmark = address.landmark,
+            city = address.city, pincode = address.pincode, addressLabel = address.label,
+            latitude = address.latitude, longitude = address.longitude,
+            savedAddresses = next, selectedAddressId = address.id,
         )
     }
 }
@@ -231,74 +210,35 @@ private fun SpencersApp() {
     var placingOrder by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        eggQuantity = eggQuantity.coerceIn(10, 360)
         delay(950)
         showSplash = false
     }
 
     fun saveProfile(next: CustomerProfile) {
-        val normalizedAddresses = next.savedAddresses.map { address ->
-            address.copy(latitude = safeLatitude(address.latitude), longitude = safeLongitude(address.longitude))
-        }
-        val normalized = next.copy(
-            latitude = safeLatitude(next.latitude),
-            longitude = safeLongitude(next.longitude),
-            savedAddresses = normalizedAddresses,
-        )
-        val hasAddress = normalized.door.isNotBlank() || normalized.street.isNotBlank() || normalized.area.isNotBlank()
-        val addressId = normalized.selectedAddressId.ifBlank { "home" }
-        val selected = SavedAddress(
-            addressId,
-            normalized.addressLabel.ifBlank { "Home" },
-            normalized.door,
-            normalized.street,
-            normalized.area,
-            normalized.landmark,
-            normalized.city,
-            normalized.pincode,
-            normalized.latitude,
-            normalized.longitude,
-        )
-        val addresses = if (hasAddress) {
-            (normalized.savedAddresses.filterNot { it.id == addressId } + selected).takeLast(4)
-        } else normalized.savedAddresses
-        val saved = normalized.copy(
-            savedAddresses = addresses,
-            selectedAddressId = if (hasAddress) addressId else normalized.selectedAddressId,
-        )
+        val hasAddress = next.door.isNotBlank() || next.street.isNotBlank() || next.area.isNotBlank()
+        val addressId = next.selectedAddressId.ifBlank { "home" }
+        val selected = SavedAddress(addressId, next.addressLabel.ifBlank { "Home" }, next.door, next.street, next.area,
+            next.landmark, next.city, next.pincode, next.latitude, next.longitude)
+        val addresses = if (hasAddress) (next.savedAddresses.filterNot { it.id == addressId } + selected).takeLast(4) else next.savedAddresses
+        val saved = next.copy(savedAddresses = addresses, selectedAddressId = if (hasAddress) addressId else next.selectedAddressId)
         profile = saved
         val array = JSONArray()
-        addresses.forEach { address ->
-            array.put(JSONObject().apply {
-                put("id", address.id)
-                put("label", address.label)
-                put("door", address.door)
-                put("street", address.street)
-                put("area", address.area)
-                put("landmark", address.landmark)
-                put("city", address.city)
-                put("pincode", address.pincode)
-                put("latitude", safeLatitude(address.latitude))
-                put("longitude", safeLongitude(address.longitude))
-                put("isDefault", address.id == saved.selectedAddressId)
-            })
-        }
-        prefs.edit()
-            .putString("profile_name", saved.name)
-            .putString("profile_phone", saved.phone)
-            .putString("profile_door", saved.door)
-            .putString("profile_street", saved.street)
-            .putString("profile_area", saved.area)
-            .putString("profile_landmark", saved.landmark)
-            .putString("profile_city", saved.city)
-            .putString("profile_pincode", saved.pincode)
+        addresses.forEach { address -> array.put(JSONObject().apply {
+            put("id", address.id); put("label", address.label); put("door", address.door)
+            put("street", address.street); put("area", address.area); put("landmark", address.landmark)
+            put("city", address.city); put("pincode", address.pincode)
+            put("latitude", address.latitude); put("longitude", address.longitude)
+            put("isDefault", address.id == saved.selectedAddressId)
+        }) }
+        prefs.edit().putString("profile_name", saved.name).putString("profile_phone", saved.phone)
+            .putString("profile_door", saved.door).putString("profile_street", saved.street)
+            .putString("profile_area", saved.area).putString("profile_landmark", saved.landmark)
+            .putString("profile_city", saved.city).putString("profile_pincode", saved.pincode)
             .putString("profile_address_label", saved.addressLabel)
             .putString("profile_selected_address_id", saved.selectedAddressId)
             .putString("profile_saved_addresses", array.toString())
-            .putFloat("profile_latitude", safeLatitude(saved.latitude).toFloat())
-            .putFloat("profile_longitude", safeLongitude(saved.longitude).toFloat())
-            .putBoolean("profile_phone_verified", saved.phoneVerified)
-            .apply()
+            .putFloat("profile_latitude", saved.latitude.toFloat()).putFloat("profile_longitude", saved.longitude.toFloat())
+            .putBoolean("profile_phone_verified", saved.phoneVerified).apply()
         if (sessionToken.isNotBlank()) {
             val addressBody = JSONObject().put("addresses", array)
             scope.launch {
@@ -321,11 +261,6 @@ private fun SpencersApp() {
     }
     fun placeOrder() {
         if (placingOrder) return
-        if (eggQuantity < 10) {
-            eggQuantity = 10
-            scope.launch { snackbar.showSnackbar("Minimum order quantity is 10 eggs.") }
-            return
-        }
         if (!profile.isReady || sessionToken.isBlank()) {
             tab = MainTab.Profile
             scope.launch { snackbar.showSnackbar("Complete your verified mobile profile and delivery address first.") }
@@ -353,16 +288,8 @@ private fun SpencersApp() {
                     .put("landmark", profile.landmark)
                     .put("city", profile.city)
                     .put("pincode", profile.pincode)
-
-                // A map pin is optional. Include it only when both coordinates are finite and valid;
-                // stale NaN values must not make the checkout JSONObject impossible to serialize.
-                val latitude = profile.latitude.takeIf { it.isFinite() && it in -90.0..90.0 }
-                val longitude = profile.longitude.takeIf { it.isFinite() && it in -180.0..180.0 }
-                if (latitude != null && longitude != null) {
-                    addressJson.put("latitude", latitude)
-                    addressJson.put("longitude", longitude)
-                }
-
+                    .put("latitude", profile.latitude)
+                    .put("longitude", profile.longitude)
                 val requestBody = JSONObject()
                     .put("eggQuantity", eggQuantity)
                     .put("waterCanQuantity", if (waterCanIncluded) waterQuantity else 0)
@@ -508,8 +435,8 @@ private fun SpencersApp() {
                         item.optString("landmark"),
                         item.optString("city"),
                         item.optString("pincode"),
-                        safeLatitude(item.optDouble("latitude", 0.0)),
-                        safeLongitude(item.optDouble("longitude", 0.0)),
+                        item.optDouble("latitude"),
+                        item.optDouble("longitude"),
                     )
                 }.takeLast(4)
                 if (savedAddresses.isNotEmpty()) {
@@ -624,8 +551,8 @@ private fun SpencersApp() {
                 scope.launch {
                     val resolved = reverseGeocodeLocation(context, latitude, longitude)
                     val next = profile.copy(
-                        latitude = safeLatitude(latitude),
-                        longitude = safeLongitude(longitude),
+                        latitude = latitude,
+                        longitude = longitude,
                         street = resolved?.street?.takeIf { it.isNotBlank() } ?: profile.street,
                         area = resolved?.area?.takeIf { it.isNotBlank() } ?: profile.area,
                         city = resolved?.city?.takeIf { it.isNotBlank() } ?: profile.city,
@@ -694,7 +621,7 @@ private fun SpencersApp() {
                         noEmptyBottles = false
                     },
                     eggQuantity = eggQuantity,
-                    onEggQuantityChange = { eggQuantity = it.coerceIn(10, 360) },
+                    onEggQuantityChange = { eggQuantity = it.coerceIn(0, 360) },
                     waterQuantity = waterQuantity,
                     onWaterQuantityChange = { waterQuantity = it.coerceIn(1, 30) },
                     milkQuantity = milkQuantity,
@@ -908,7 +835,6 @@ private fun OrderScreen(
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text("Fresh Egg", color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 19.sp)
                         Text("₹7 per egg", color = Blue, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                        Text("Minimum order: 10 eggs", color = Muted, fontSize = 10.sp)
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Text(money(eggTotal), color = Navy, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
@@ -928,7 +854,7 @@ private fun OrderScreen(
                         EggQuantityAction(
                             icon = Icons.Filled.Remove,
                             description = "Decrease egg quantity",
-                            enabled = eggQuantity > 10,
+                            enabled = eggQuantity > 0,
                             isIncrease = false,
                         ) { onEggQuantityChange(eggQuantity - 1) }
                         AnimatedContent(
@@ -975,7 +901,7 @@ private fun OrderScreen(
                         Text("20L Water Can", color = Navy, fontWeight = FontWeight.Bold, fontSize = 9.sp)
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("Water Can", color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
+                        Text("Water Can · Optional", color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
                         Text("₹30 per can", color = Blue, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     }
                     Column(horizontalAlignment = Alignment.End) {
@@ -984,6 +910,7 @@ private fun OrderScreen(
                             Text("Added · Tap to remove", color = Muted, fontSize = 9.sp)
                         } else {
                             Text("Add +", color = Blue, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
+                            Text("Optional", color = Muted, fontSize = 9.sp)
                         }
                     }
                 }
@@ -1062,7 +989,7 @@ private fun OrderScreen(
                 if (waterCanIncluded) ProductSummaryRow("Water Can × $waterQuantity", waterTotal)
                 if (milkQuantity > 0) ProductSummaryRow("Milk · ${milkCatalog.packLabel} × $milkQuantity", milkTotal)
                 if (curdQuantity > 0) ProductSummaryRow("Curd · ${curdCatalog.packLabel} × $curdQuantity", curdTotal)
-                ProductSummaryRow("Fresh Egg × $eggQuantity", eggTotal)
+                if (eggQuantity > 0) ProductSummaryRow("Fresh Egg × $eggQuantity", eggTotal)
                 if (waterCanIncluded && bottleDeposit > 0) ProductSummaryRow("Bottle deposit", bottleDeposit)
                 if (waterCanIncluded) ProductSummaryRow("Floor delivery charge", floorCharge)
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1304,31 +1231,14 @@ private fun ProfileScreen(
 ) {
     var complaint by rememberSaveable { mutableStateOf("") }
     var showAddAddress by rememberSaveable { mutableStateOf(false) }
-    var editingAddressId by remember { mutableStateOf("") }
-    var addressForm by remember { mutableStateOf(AddressEditorForm()) }
-    var addressEditorError by remember { mutableStateOf("") }
-
-    fun resetAddressForm() {
-        editingAddressId = ""
-        addressForm = AddressEditorForm()
-        addressEditorError = ""
-    }
-
-    fun startEditingAddress(address: SavedAddress) {
-        editingAddressId = address.id
-        addressForm = AddressEditorForm(
-            label = address.label,
-            selectedAddressType = addressTypeFor(address.label),
-            door = address.door,
-            street = address.street,
-            area = address.area,
-            landmark = address.landmark,
-            city = address.city,
-            pincode = address.pincode,
-        )
-        addressEditorError = ""
-        showAddAddress = true
-    }
+    var newLabel by rememberSaveable { mutableStateOf(profile.addressLabel.ifBlank { "Home" }) }
+    var selectedAddressType by rememberSaveable { mutableStateOf(addressTypeFor(profile.addressLabel.ifBlank { "Home" })) }
+    var newDoor by rememberSaveable { mutableStateOf(profile.door) }
+    var newStreet by rememberSaveable { mutableStateOf(profile.street) }
+    var newArea by rememberSaveable { mutableStateOf(profile.area) }
+    var newLandmark by rememberSaveable { mutableStateOf(profile.landmark) }
+    var newCity by rememberSaveable { mutableStateOf(profile.city) }
+    var newPincode by rememberSaveable { mutableStateOf(profile.pincode) }
 
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).imePadding().padding(horizontal = 16.dp, vertical = 16.dp),
@@ -1375,18 +1285,9 @@ private fun ProfileScreen(
                             Text(address.label, color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
                             Text(address.displayAddress, color = Muted, fontSize = 10.sp, lineHeight = 15.sp)
                         }
-                        Column(horizontalAlignment = Alignment.End) {
-                            if (selected) {
-                                Text("Selected", color = Blue, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
-                            } else {
-                                TextButton(onClick = { onSave(profile.withAddress(address)) }) {
-                                    Text("Use", color = Blue)
-                                }
-                            }
-                            TextButton(onClick = { startEditingAddress(address) }) {
-                                Text("Edit", color = Navy)
-                            }
-                        }
+                        if (selected) {
+                            Text("Selected", color = Blue, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                        } else TextButton(onClick = { onSave(profile.withAddress(address)) }) { Text("Use", color = Blue) }
                     }
                 }
             }
@@ -1397,7 +1298,8 @@ private fun ProfileScreen(
         if (profile.savedAddresses.size < 4) {
             OutlinedButton(
                 onClick = {
-                    resetAddressForm()
+                    newLabel = profile.addressLabel.ifBlank { "Home" }
+                    selectedAddressType = addressTypeFor(newLabel)
                     showAddAddress = true
                 },
                 modifier = Modifier.fillMaxWidth().height(52.dp),
@@ -1449,15 +1351,8 @@ private fun ProfileScreen(
 
     if (showAddAddress) {
         Dialog(
-            onDismissRequest = {
-                showAddAddress = false
-                resetAddressForm()
-            },
-            properties = DialogProperties(
-                dismissOnBackPress = true,
-                dismissOnClickOutside = false,
-                usePlatformDefaultWidth = false,
-            ),
+            onDismissRequest = { showAddAddress = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false),
         ) {
             Surface(
                 modifier = Modifier
@@ -1475,18 +1370,9 @@ private fun ProfileScreen(
                         Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 18.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
+                        Text("Add a saved address", color = Navy, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
                         Text(
-                            if (editingAddressId.isBlank()) "Add a saved address" else "Edit saved address",
-                            color = Navy,
-                            fontSize = 19.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                        )
-                        Text(
-                            if (editingAddressId.isBlank()) {
-                                "Enter the delivery details and choose how to label this address."
-                            } else {
-                                "Update this saved address. Your existing address label and map pin are preserved unless changed."
-                            },
+                            "Enter the delivery details and choose how to label this address.",
                             color = Muted,
                             fontSize = 12.sp,
                             lineHeight = 17.sp,
@@ -1498,27 +1384,24 @@ private fun ProfileScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         Text("DELIVERY DETAILS", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.1.sp)
-                        AppTextField("Door / flat number", addressForm.door, { addressForm = addressForm.copy(door = it) })
-                        AppTextField("Street / road", addressForm.street, { addressForm = addressForm.copy(street = it) })
-                        AppTextField("Area / locality", addressForm.area, { addressForm = addressForm.copy(area = it) })
-                        AppTextField("Landmark (optional)", addressForm.landmark, { addressForm = addressForm.copy(landmark = it) })
-                        AppTextField("City", addressForm.city, { addressForm = addressForm.copy(city = it) })
-                        AppTextField("6-digit pincode", addressForm.pincode, { addressForm = addressForm.copy(pincode = it.filter(Char::isDigit).take(6)) }, KeyboardType.Number)
+                        AppTextField("Door / flat number", newDoor, { newDoor = it })
+                        AppTextField("Street / road", newStreet, { newStreet = it })
+                        AppTextField("Area / locality", newArea, { newArea = it })
+                        AppTextField("Landmark (optional)", newLandmark, { newLandmark = it })
+                        AppTextField("City", newCity, { newCity = it })
+                        AppTextField("6-digit pincode", newPincode, { newPincode = it.filter(Char::isDigit).take(6) }, KeyboardType.Number)
                         Divider(color = Line)
                         Text("ADDRESS TYPE", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.1.sp)
                         AddressTypeSelector(
-                            selected = addressForm.selectedAddressType,
+                            selected = selectedAddressType,
                             onSelected = { type ->
-                                val label = when {
-                                    type == "Other" && addressForm.selectedAddressType != "Other" -> ""
-                                    type != "Other" -> type
-                                    else -> addressForm.label
-                                }
-                                addressForm = addressForm.copy(label = label, selectedAddressType = type)
+                                if (type == "Other" && selectedAddressType != "Other") newLabel = ""
+                                if (type != "Other") newLabel = type
+                                selectedAddressType = type
                             },
                         )
-                        if (addressForm.selectedAddressType == "Other") {
-                            AppTextField("Address name", addressForm.label, { addressForm = addressForm.copy(label = it) })
+                        if (selectedAddressType == "Other") {
+                            AppTextField("Address name", newLabel, { newLabel = it })
                             Text("Example: Mother's home", color = Muted, fontSize = 11.sp)
                         }
                         Text(
@@ -1527,9 +1410,6 @@ private fun ProfileScreen(
                             fontSize = 11.sp,
                             lineHeight = 16.sp,
                         )
-                        if (addressEditorError.isNotBlank()) {
-                            Text(addressEditorError, color = Color(0xFFB91C1C), fontSize = 11.sp)
-                        }
                     }
                     Divider(color = Line)
                     Row(
@@ -1538,49 +1418,32 @@ private fun ProfileScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         OutlinedButton(
-                            onClick = {
-                                showAddAddress = false
-                                resetAddressForm()
-                            },
+                            onClick = { showAddAddress = false },
                             modifier = Modifier.weight(1f).height(52.dp),
                             shape = RoundedCornerShape(14.dp),
                         ) { Text("Cancel", color = Navy) }
                         Button(
-                            enabled = (addressForm.selectedAddressType != "Other" || addressForm.label.isNotBlank()) &&
-                                addressForm.door.isNotBlank() && addressForm.street.isNotBlank() && addressForm.area.isNotBlank() &&
-                                addressForm.city.isNotBlank() && addressForm.pincode.length == 6,
+                            enabled = (selectedAddressType != "Other" || newLabel.isNotBlank()) &&
+                                newDoor.isNotBlank() && newStreet.isNotBlank() && newArea.isNotBlank() &&
+                                newCity.isNotBlank() && newPincode.length == 6,
                             onClick = {
-                                val addressLabel = if (addressForm.selectedAddressType == "Other") addressForm.label.trim() else addressForm.selectedAddressType
-                                val existing = profile.savedAddresses.firstOrNull { it.id == editingAddressId }
+                                val addressLabel = if (selectedAddressType == "Other") newLabel.trim() else selectedAddressType
                                 val address = SavedAddress(
-                                    editingAddressId.ifBlank { "addr-" + System.currentTimeMillis() },
-                                    addressLabel,
-                                    addressForm.door.trim(),
-                                    addressForm.street.trim(),
-                                    addressForm.area.trim(),
-                                    addressForm.landmark.trim(),
-                                    addressForm.city.trim(),
-                                    addressForm.pincode,
-                                    safeLatitude(existing?.latitude ?: 0.0),
-                                    safeLongitude(existing?.longitude ?: 0.0),
+                                    "addr-" + System.currentTimeMillis(), addressLabel, newDoor.trim(), newStreet.trim(),
+                                    newArea.trim(), newLandmark.trim(), newCity.trim(), newPincode,
+                                    0.0, 0.0,
                                 )
-                                try {
-                                    onSave(profile.withAddress(address))
-                                    showAddAddress = false
-                                    resetAddressForm()
-                                } catch (error: Exception) {
-                                    addressEditorError = error.message ?: "Could not save this address. Please try again."
-                                }
+                                onSave(profile.withAddress(address))
+                                showAddAddress = false
+                                newLabel = "Home"
+                                selectedAddressType = "Home"
+                                newDoor = ""; newStreet = ""; newArea = ""; newLandmark = ""
+                                newCity = profile.city; newPincode = ""
                             },
                             modifier = Modifier.weight(1.25f).height(52.dp),
                             shape = RoundedCornerShape(14.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = Navy),
-                        ) {
-                            Text(
-                                if (editingAddressId.isBlank()) "Save address" else "Save changes",
-                                fontWeight = FontWeight.Bold,
-                            )
-                        }
+                        ) { Text("Save address", fontWeight = FontWeight.Bold) }
                     }
                 }
             }
@@ -1864,8 +1727,8 @@ private fun loadProfile(prefs: SharedPreferences): CustomerProfile {
     val city = prefs.getString("profile_city", "").orEmpty()
     val pincode = prefs.getString("profile_pincode", "").orEmpty()
     val label = prefs.getString("profile_address_label", "Home").orEmpty().ifBlank { "Home" }
-    val latitude = safeLatitude(prefs.getFloat("profile_latitude", 0.0f).toDouble())
-    val longitude = safeLongitude(prefs.getFloat("profile_longitude", 0.0f).toDouble())
+    val latitude = prefs.getFloat("profile_latitude", 0.0f).toDouble()
+    val longitude = prefs.getFloat("profile_longitude", 0.0f).toDouble()
     val addresses = try {
         val array = JSONArray(prefs.getString("profile_saved_addresses", "[]"))
         (0 until array.length()).map { i ->
@@ -1874,8 +1737,7 @@ private fun loadProfile(prefs: SharedPreferences): CustomerProfile {
                 item.optString("id"), item.optString("label", "Home"), item.optString("door"),
                 item.optString("street"), item.optString("area"), item.optString("landmark"),
                 item.optString("city"), item.optString("pincode"),
-                safeLatitude(item.optDouble("latitude", latitude)),
-                safeLongitude(item.optDouble("longitude", longitude)),
+                item.optDouble("latitude", latitude), item.optDouble("longitude", longitude),
             )
         }.takeLast(4)
     } catch (_: Exception) { emptyList() }

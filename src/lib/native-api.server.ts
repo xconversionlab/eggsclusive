@@ -1,7 +1,6 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import { getSql, dbSource } from "./db";
 import { requestCustomerOtp, verifyCustomerOtp } from "./customer-otp.server";
-import { assignOrderAutomatically } from "./vendor-assignment.server";
 
 type Row = Record<string, unknown>;
 function env(name: string): string | undefined {
@@ -56,30 +55,9 @@ export async function verifyPhoneOtp(phoneInput: unknown, codeInput: unknown, na
 
 export type NativeCustomer = { id: string; name: string; phone: string };
 
-function customerCookieToken(request: Request): string | null {
-  const cookie = request.headers.get("cookie") ?? "";
-  for (const part of cookie.split(";")) {
-    const separator = part.indexOf("=");
-    if (separator < 0 || part.slice(0, separator).trim() !== "__Host-spencers-customer") continue;
-    const token = part.slice(separator + 1).trim();
-    return /^[A-Za-z0-9_-]{30,}$/.test(token) ? token : null;
-  }
-  return null;
-}
-
 export async function authenticateNativeRequest(request: Request): Promise<NativeCustomer | null> {
-  const bearer = /^Bearer\s+([A-Za-z0-9_-]{30,})$/i.exec(request.headers.get("authorization") ?? "");
-  const token = bearer?.[1] ?? customerCookieToken(request);
-  if (!token) return null;
-
-  // Browser-cookie authentication is accepted only from same-origin writes.
-  // Native apps continue to authenticate using their bearer session token.
-  if (!bearer && !["GET", "HEAD", "OPTIONS"].includes(request.method)) {
-    const origin = request.headers.get("origin");
-    if (!origin || origin !== new URL(request.url).origin) return null;
-  }
-
-  const digest = tokenDigest(token);
+  const match = /^Bearer\s+([A-Za-z0-9_-]{30,})$/i.exec(request.headers.get("authorization") ?? "");
+  if (!match) return null;
   const sql = await getSql();
   const rows = await sql.query<NativeCustomer>(
     `select c.id, c.name, c.phone
@@ -87,10 +65,10 @@ export async function authenticateNativeRequest(request: Request): Promise<Nativ
        join native_customers c on c.id = s.customer_id
       where s.token_hash = $1 and s.revoked_at is null and s.expires_at > now()
       limit 1`,
-    [digest],
+    [tokenDigest(match[1])],
   );
   if (!rows[0]) return null;
-  await sql.query("update native_customer_sessions set last_seen_at = now() where token_hash = $1", [digest]);
+  await sql.query("update native_customer_sessions set last_seen_at = now() where token_hash = $1", [tokenDigest(match[1])]);
   return rows[0];
 }
 
@@ -125,7 +103,7 @@ const ORDER_STATUS_LABEL: Record<string, string> = {
   cancelled: "cancelled",
 };
 
-export async function dispatchOrderStatusSms(
+async function dispatchOrderStatusSms(
   sql: Awaited<ReturnType<typeof getSql>>,
   orderId: string,
   phone: string,
@@ -275,19 +253,16 @@ export async function createNativeOrder(request: Request, body: unknown) {
   const emptyBottlesToReturn = value.emptyBottlesToReturn !== false;
   const floorCount = Number.isInteger(value.floorCount) ? Number(value.floorCount) : 0;
 
-  if (!Number.isInteger(eggQuantity) || eggQuantity < 10 || eggQuantity > 360) {
-    return { ok: false as const, status: 400, error: "Fresh Egg orders require a minimum quantity of 10 eggs." };
-  }
-
-  if (!Number.isInteger(waterCanQuantity) || waterCanQuantity < 0 || waterCanQuantity > 30 ||
+  if (!Number.isInteger(eggQuantity) || eggQuantity < 0 || eggQuantity > 360 ||
+      !Number.isInteger(waterCanQuantity) || waterCanQuantity < 0 || waterCanQuantity > 30 ||
       !Number.isInteger(milkQuantity) || milkQuantity < 0 || milkQuantity > 60 ||
       !Number.isInteger(curdQuantity) || curdQuantity < 0 || curdQuantity > 60 ||
+      eggQuantity + waterCanQuantity + milkQuantity + curdQuantity === 0 ||
       !address || floorCount < 0 || floorCount > 100) {
     return { ok: false as const, status: 400, error: "Choose at least one product and complete the delivery address." };
   }
 
   const sql = await getSql();
-  const assignedVendor = await assignOrderAutomatically(sql, address.pincode);
   const catalog = await readNativeCatalog(sql);
   if (milkQuantity > 0 && !catalog.milk.enabled) {
     return { ok: false as const, status: 409, error: "Milk is not available yet. Please refresh the product list." };
@@ -319,14 +294,14 @@ export async function createNativeOrder(request: Request, body: unknown) {
        payment_method, status, partner_shop, partner_name, partner_phone, delivery_otp_encrypted,
        address_label, address_line, city, pincode, latitude, longitude, product_type,
        water_can_quantity, milk_quantity, curd_quantity, milk_unit_price_paise, curd_unit_price_paise,
-       bottle_deposit_paise, empty_bottles_to_return, floor_count, floor_delivery_charge_paise, payment_status, vendor_id)
+       bottle_deposit_paise, empty_bottles_to_return, floor_count, floor_delivery_charge_paise, payment_status)
      values ($1,$2,$3,$4,$5,$6,$7,'cash_on_delivery','placed',$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,
-       'egg',$18,$19,$20,$21,$22,$23,$24,$25,$26,'pending',$27)`,
+       'egg',$18,$19,$20,$21,$22,$23,$24,$25,$26,'pending')`,
     [orderId, customer.id, customer.phone, customer.name, eggQuantity, eggUnitPricePaise, totalPaise,
-      assignedVendor?.name ?? "", assignedVendor?.name ?? "", assignedVendor?.phone ?? "", encryptOtp(deliveryOtp), address.label, address.line, address.city, address.pincode,
+      "", "", "", encryptOtp(deliveryOtp), address.label, address.line, address.city, address.pincode,
       address.latitude, address.longitude, waterCanQuantity, milkQuantity, curdQuantity,
       milkUnitPricePaise, curdUnitPricePaise, bottleDepositPaise, emptyBottlesToReturn,
-      floorCount, floorDeliveryChargePaise, assignedVendor?.id ?? null],
+      floorCount, floorDeliveryChargePaise],
   );
   await sql.query(
     "insert into native_order_events (id, order_id, from_status, to_status, note, actor) values ($1,$2,null,'placed','Order placed by customer','customer')",
@@ -356,8 +331,8 @@ export async function createNativeOrder(request: Request, body: unknown) {
       status: "placed",
       payment: "Cash on delivery",
       paymentStatus: "pending",
-      partnerName: assignedVendor?.name ?? "",
-      partnerPhone: assignedVendor?.phone ?? "",
+      partnerName: "",
+      partnerPhone: "",
       deliveryOtp,
       addressLabel: address.label,
       deliveryAddress: [address.line, address.city, address.pincode].join(", "),
@@ -412,12 +387,6 @@ export async function listNativeOrders(request: Request) {
       deliveryOtp: decryptOtp(String(row.delivery_otp_encrypted)),
       addressLabel: String(row.address_label),
       deliveryAddress: [row.address_line, row.city, row.pincode].filter(Boolean).join(", "),
-      address: {
-        label: String(row.address_label),
-        line1: String(row.address_line),
-        city: String(row.city),
-        pincode: String(row.pincode),
-      },
       events: events.map((event) => ({
         status: event.to_status, note: event.note, at: new Date(String(event.created_at)).getTime(),
       })),

@@ -34,19 +34,20 @@ function pgliteBootstrapPlugin(): Plugin {
   return {
     name: "app-builder:pglite-bootstrap",
     apply: "serve",
-    async configureServer(server) {
+    configureServer(server) {
       if (!hasGlobbedMigrations(server.config.root)) return;
-      try {
-        const mod = (await server.ssrLoadModule("/src/lib/db.ts")) as {
-          ensureDbReady?: () => Promise<void>;
-        };
-        if (typeof mod.ensureDbReady === "function") {
-          await mod.ensureDbReady();
+      void (async () => {
+        try {
+          const mod = (await server.ssrLoadModule("/src/lib/db.ts")) as {
+            ensureDbReady?: () => Promise<void>;
+          };
+          if (typeof mod.ensureDbReady === "function") {
+            await mod.ensureDbReady();
+          }
+        } catch (err) {
+          console.error("[app-builder] DB bootstrap failed:", err);
         }
-      } catch (err) {
-        console.error("[app-builder] DB bootstrap failed:", err);
-        throw err;
-      }
+      })();
     },
   };
 }
@@ -148,8 +149,9 @@ function authPopupPlugin(): Plugin {
 export default defineConfig(({ command, isPreview }) => ({
   server: {
     host: "0.0.0.0",
-    port: 8080,
+    port: 3000,
     strictPort: true,
+    allowedHosts: true,
   },
   preview: {
     host: "127.0.0.1",

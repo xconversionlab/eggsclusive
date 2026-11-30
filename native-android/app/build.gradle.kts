@@ -12,8 +12,8 @@ android {
         applicationId = "com.xconversionlab.spencersenterprices"
         minSdk = 26
         targetSdk = 35
-        versionCode = 15
-        versionName = "1.3.1"
+        versionCode = 12
+        versionName = "1.2.8"
         buildConfigField("String", "API_BASE_URL", "\"https://eggsclusive-preview.vercel.app\"")
     }
 
