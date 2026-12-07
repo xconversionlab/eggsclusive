@@ -85,6 +85,7 @@ type AppData = {
 };
 
 const STORAGE_KEY = "spencers-enterprises-customer-preview-v2";
+const MIN_EGG_QUANTITY = 10;
 const DEMO_OTP_CODE = "123456";
 
 const PRICE = { egg: 700, water: 3000, bottle: 15000 };
@@ -306,19 +307,21 @@ function QuantityControl({
   unit,
   unitSingular,
   productName,
+  minimum = 0,
 }: {
   value: number;
   onChange: (n: number) => void;
   unit: string;
   unitSingular: string;
   productName: string;
+  minimum?: number;
 }) {
   return (
     <div className="inline-flex items-center rounded-xl border border-customer-line bg-customer/70 p-1">
       <button
         type="button"
         aria-label={`Decrease ${productName} quantity`}
-        onClick={() => onChange(Math.max(0, value - 1))}
+        onClick={() => onChange(minimum > 0 && value <= minimum ? 0 : Math.max(0, value - 1))}
         disabled={value === 0}
         className="press grid h-10 w-10 place-items-center rounded-lg bg-white text-brand-dark transition hover:bg-brand-pale disabled:cursor-not-allowed disabled:opacity-40"
       >
@@ -335,7 +338,7 @@ function QuantityControl({
       <button
         type="button"
         aria-label={`Increase ${productName} quantity`}
-        onClick={() => onChange(value + 1)}
+        onClick={() => onChange(minimum > 0 && value === 0 ? minimum : value + 1)}
         className="press grid h-10 w-10 place-items-center rounded-lg bg-brand-dark text-white transition hover:bg-brand"
       >
         <Plus size={15} />
@@ -441,6 +444,7 @@ function ProductCard({
               unit={meta.unit}
               unitSingular={meta.unitSingular}
               productName={PRODUCT_NAMES[product]}
+              minimum={product === "egg" ? MIN_EGG_QUANTITY : 0}
             />
           </div>
         </div>
@@ -449,9 +453,9 @@ function ProductCard({
       {product === "egg" ? (
         <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-customer-line pt-4">
           <span className="mr-1 text-xs font-medium text-customer-muted">
-            Quick pack
+            Minimum order: 10 eggs
           </span>
-          {[6, 12, 30, 60, 120].map((n) => (
+          {[10, 12, 30, 60, 120].map((n) => (
             <button
               type="button"
               key={n}
@@ -760,7 +764,9 @@ export function SpencersCustomerApp() {
       ...current,
       quantities: {
         ...current.quantities,
-        [product]: Math.max(0, Math.min(999, Math.floor(quantity))),
+        [product]: product === "egg"
+          ? (Math.max(0, Math.min(999, Math.floor(quantity))) === 0 ? 0 : Math.max(MIN_EGG_QUANTITY, Math.min(999, Math.floor(quantity))))
+          : Math.max(0, Math.min(999, Math.floor(quantity))),
       },
     }));
   };
@@ -924,6 +930,10 @@ export function SpencersCustomerApp() {
   };
 
   const placeOrder = () => {
+    if (data.quantities.egg > 0 && data.quantities.egg < MIN_EGG_QUANTITY) {
+      setNotice("A minimum of 10 eggs is required when ordering eggs.");
+      return;
+    }
     if (!activeAddress) {
       setTab("profile");
       openNewAddressForm();
