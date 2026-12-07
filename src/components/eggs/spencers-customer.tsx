@@ -700,6 +700,14 @@ export function SpencersCustomerApp() {
   }, []);
 
   useEffect(() => {
+    if (!hydrated || data.quantities.egg === 0 || data.quantities.egg >= MIN_EGG_QUANTITY) return;
+    setData((current) => ({
+      ...current,
+      quantities: { ...current.quantities, egg: MIN_EGG_QUANTITY },
+    }));
+  }, [data.quantities.egg, hydrated]);
+
+  useEffect(() => {
     if (hydrated) {
       try {
         localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
