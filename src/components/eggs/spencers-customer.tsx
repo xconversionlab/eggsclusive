@@ -1288,7 +1288,7 @@ export function SpencersCustomerApp() {
             >
               <MapPin size={14} className="shrink-0 text-brand" />
               <span className="truncate whitespace-nowrap">
-                {activeAddress.label} · {activeAddress.pincode}
+                {activeAddress ? `${activeAddress?.label ?? "Add delivery address"} · ${activeAddress.pincode}` : "Add delivery address"}
               </span>
               <ChevronDown size={14} className="shrink-0 text-customer-muted" />
             </button>
@@ -1358,9 +1358,9 @@ export function SpencersCustomerApp() {
                         </span>
                       </p>
                       <p className="truncate text-sm font-medium text-customer-ink">
-                        {activeAddress.line1}
-                        {activeAddress.line2 ? `, ${activeAddress.line2}` : ""},{" "}
-                        {activeAddress.city} – {activeAddress.pincode}
+                        {activeAddress?.line1 ?? "No address saved yet"}
+                        {activeAddress?.line2 ? `, ${activeAddress.line2}` : ""},{" "}
+                        {activeAddress ? `${activeAddress.area}, ${activeAddress.city} – ${activeAddress.pincode}` : "Add an address to continue"}
                       </p>
                     </div>
                     <ChevronDown
@@ -1386,7 +1386,7 @@ export function SpencersCustomerApp() {
                 {addressPickerOpen ? (
                   <div className="mt-3 space-y-2 border-t border-customer-line pt-3">
                     {data.addresses.map((addr) => {
-                      const selected = addr.id === activeAddress.id;
+                      const selected = addr.id === activeAddress?.id;
                       const addrType = inferAddressType(addr.label, addr.type);
                       const TypeIcon =
                         ADDRESS_TYPES.find((t) => t.id === addrType)?.icon ??
@@ -1939,7 +1939,7 @@ export function SpencersCustomerApp() {
 
               <div className="mt-4 grid gap-3 sm:grid-cols-2">
                 {data.addresses.map((address) => {
-                  const isActive = activeAddress.id === address.id;
+                  const isActive = activeAddress?.id === address.id;
                   const addrType = inferAddressType(
                     address.label,
                     address.type,
