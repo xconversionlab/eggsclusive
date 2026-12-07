@@ -699,6 +699,44 @@ export function SpencersCustomerApp() {
     setPhoneInput(phoneDigits);
   };
 
+  const persistAddresses = async (addresses: Address[], defaultId: string | null) => {
+    await customerApi<{ saved: number }>("/api/native/addresses", {
+      addresses: addresses.map((address) => ({
+        id: address.id,
+        label: address.label,
+        door: address.line1,
+        street: address.line2,
+        area: address.area,
+        landmark: address.landmark,
+        city: address.city,
+        pincode: address.pincode,
+        isDefault: address.id === defaultId,
+      })),
+    });
+  };
+
+  const selectActiveAddress = async (addressId: string) => {
+    try {
+      await persistAddresses(data.addresses, addressId);
+      setData((current) => ({ ...current, activeAddressId: addressId }));
+      setAddressPickerOpen(false);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Could not update your delivery address.");
+    }
+  };
+
+  const removeAddress = async (addressId: string) => {
+    const remaining = data.addresses.filter((address) => address.id !== addressId);
+    const nextDefaultId = data.activeAddressId === addressId ? (remaining[0]?.id ?? null) : data.activeAddressId;
+    try {
+      await persistAddresses(remaining, nextDefaultId);
+      setData((current) => ({ ...current, addresses: remaining, activeAddressId: nextDefaultId }));
+      setNotice("Delivery address removed.");
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Could not remove this address.");
+    }
+  };
+
   useEffect(() => {
     let active = true;
     const bootstrap = async () => {
@@ -1012,43 +1050,21 @@ export function SpencersCustomerApp() {
     }
   };
 
-  const submitComplaint = () => {
+  const submitComplaint = async () => {
     const note = complaintText.trim();
     if (note.length < 8) {
       setNotice("Please describe the issue in a little more detail.");
       return;
     }
-    const item: Complaint = {
-      id: newId("SE-C"),
-      message: note,
-      createdAt: new Date().toISOString(),
-    };
-    setData((current) => ({
-      ...current,
-      complaints: [item, ...current.complaints],
-    }));
-    setComplaintText("");
-    setNotice("Mock complaint ticket saved locally as " + item.id + ".");
-  };
-
-  const submitPartner = () => {
-    if (
-      !partnerForm.name.trim() ||
-      partnerForm.phone.replace(/\D/g, "").length !== 10 ||
-      !partnerForm.area.trim()
-    ) {
-      setNotice("Enter your name, 10-digit phone number, and area.");
-      return;
+    try {
+      const result = await customerApi<{ ticketId: string }>("/api/native/complaints", { message: note });
+      const item: Complaint = { id: result.ticketId, message: note, createdAt: new Date().toISOString() };
+      setData((current) => ({ ...current, complaints: [item, ...current.complaints] }));
+      setComplaintText("");
+      setNotice("Your support request has been sent. Reference: " + result.ticketId);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Could not submit your support request.");
     }
-    setData((current) => ({
-      ...current,
-      partnerRequests: [partnerForm, ...current.partnerRequests],
-    }));
-    setPartnerOpen(false);
-    setPartnerForm({ name: "", phone: "", area: "", note: "" });
-    setNotice(
-      "Partnership enquiry saved locally in preview mode (no external message sent).",
-    );
   };
 
   const copyDeliveryOtp = (orderId: string, otp: string) => {
