@@ -9,7 +9,6 @@ import {
   ClipboardList,
   Copy,
   Egg,
-  Handshake,
   House,
   LogOut,
   MapPin,
@@ -661,13 +660,6 @@ export function SpencersCustomerApp() {
   });
   const [addressEditorOpen, setAddressEditorOpen] = useState(false);
   const [complaintText, setComplaintText] = useState("");
-  const [partnerOpen, setPartnerOpen] = useState(false);
-  const [partnerForm, setPartnerForm] = useState({
-    name: "",
-    phone: "",
-    area: "",
-    note: "",
-  });
 
   const refreshCustomerData = async (customer: { name: string; phone: string }) => {
     const [orderResult, addressResult, walletResult] = await Promise.all([
@@ -945,7 +937,7 @@ export function SpencersCustomerApp() {
       !addressForm.line2.trim() ||
       !addressForm.area.trim() ||
       !addressForm.city.trim() ||
-      !/^\\d{6}$/.test(addressForm.pincode)
+      !/^[0-9]{6}$/.test(addressForm.pincode)
     ) {
       setNotice("Enter the address label, recipient, door/building, street, area, city and a valid 6-digit pincode.");
       return;
@@ -1108,7 +1100,7 @@ export function SpencersCustomerApp() {
 
           <div className="mb-6 rounded-2xl bg-brand-dark p-5 text-white">
             <p className="text-xs font-medium text-sky-200">
-              Visual Preview · Simulated OTP Sign-In
+              Secure Customer Sign-In
             </p>
             <h2 className="mt-2 font-display text-2xl font-semibold">
               Welcome home.
@@ -1518,43 +1510,12 @@ export function SpencersCustomerApp() {
                       setData((s) => ({ ...s, noEmptyBottles: v }))
                     }
                   />
-                  <ProductCard
-                    product="milk"
-                    quantity={data.quantities.milk}
-                    setQuantity={(n) => setQuantity("milk", n)}
-                    noEmptyBottles={data.noEmptyBottles}
-                    setNoEmptyBottles={() => undefined}
-                  />
-                  <ProductCard
-                    product="curd"
-                    quantity={data.quantities.curd}
-                    setQuantity={(n) => setQuantity("curd", n)}
-                    noEmptyBottles={data.noEmptyBottles}
-                    setNoEmptyBottles={() => undefined}
-                  />
+
+
                 </div>
               </section>
 
-              {/* Partner Callout */}
-              <button
-                type="button"
-                onClick={() => setPartnerOpen(true)}
-                className="flex min-h-16 w-full items-center gap-3.5 rounded-2xl border border-customer-line bg-white p-4 text-left transition hover:border-brand/35"
-              >
-                <div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-brand-pale text-brand">
-                  <Handshake size={22} />
-                </div>
-                <span className="min-w-0 flex-1">
-                  <strong className="block text-sm font-semibold text-customer-ink">
-                    Partner with us
-                  </strong>
-                  <span className="mt-0.5 block text-xs text-customer-muted">
-                    Interested in supplying or distributing with Spencer's
-                    Enterprises?
-                  </span>
-                </span>
-                <ArrowRight size={17} className="shrink-0 text-brand" />
-              </button>
+
             </div>
 
             {/* Right / Sticky Order Summary Column */}
@@ -2135,81 +2096,6 @@ export function SpencersCustomerApp() {
         activeOrderCount={activeOrders.length}
       />
 
-      {partnerOpen ? (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/55 p-3 backdrop-blur-xs sm:items-center">
-          <section className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl">
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <p className="text-xs font-semibold text-brand">
-                  Spencer's Enterprises
-                </p>
-                <h2 className="mt-1 font-display text-xl font-semibold text-customer-ink">
-                  Partner with us
-                </h2>
-                <p className="mt-1 text-sm text-customer-muted">
-                  Share your details to save a local partnership enquiry in this
-                  preview.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPartnerOpen(false)}
-                aria-label="Close partnership form"
-                className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-customer text-customer-ink hover:bg-brand-pale"
-              >
-                <X size={18} />
-              </button>
-            </div>
-            <div className="mt-4 space-y-3.5">
-              <Field
-                label="Your name"
-                value={partnerForm.name}
-                onChange={(v) => setPartnerForm((s) => ({ ...s, name: v }))}
-                placeholder="Name"
-              />
-              <Field
-                label="Mobile number"
-                value={partnerForm.phone}
-                onChange={(v) =>
-                  setPartnerForm((s) => ({
-                    ...s,
-                    phone: v.replace(/\D/g, "").slice(0, 10),
-                  }))
-                }
-                placeholder="10-digit number"
-                type="tel"
-                maxLength={10}
-              />
-              <Field
-                label="Area / locality"
-                value={partnerForm.area}
-                onChange={(v) => setPartnerForm((s) => ({ ...s, area: v }))}
-                placeholder="Your area in Chennai"
-              />
-              <Field
-                label="Anything else? (optional)"
-                value={partnerForm.note}
-                onChange={(v) => setPartnerForm((s) => ({ ...s, note: v }))}
-                placeholder="Tell us more"
-              />
-              <button
-                type="button"
-                onClick={submitPartner}
-                className="press min-h-12 w-full rounded-xl bg-brand text-sm font-semibold text-white transition hover:bg-brand-dark"
-              >
-                Save partnership enquiry
-              </button>
-              <button
-                type="button"
-                onClick={() => setPartnerOpen(false)}
-                className="min-h-11 w-full text-sm font-medium text-customer-muted hover:text-customer-ink"
-              >
-                Maybe later
-              </button>
-            </div>
-          </section>
-        </div>
-      ) : null}
     </div>
   );
 }
@@ -2368,23 +2254,27 @@ function AddressForm({
         </div>
 
         <Field
-          label="Flat / house / building and street"
+          label="Door / flat / building"
           value={form.line1}
           onChange={(v) => update("line1", v)}
-          placeholder="Door no., building, street name"
-          error={
-            submitted && !form.line1.trim()
-              ? "Enter house/building & street"
-              : undefined
-          }
+          placeholder="Door number, flat or building"
+          error={submitted && !form.line1.trim() ? "Enter door / building details" : undefined}
         />
 
         <div className="grid gap-3.5 sm:grid-cols-2">
           <Field
-            label="Area / locality (optional)"
+            label="Street / road"
             value={form.line2}
             onChange={(v) => update("line2", v)}
-            placeholder="e.g., Besant Nagar, Adyar"
+            placeholder="Street or road name"
+            error={submitted && !form.line2.trim() ? "Enter street / road" : undefined}
+          />
+          <Field
+            label="Area / locality"
+            value={form.area}
+            onChange={(v) => update("area", v)}
+            placeholder="Area or locality"
+            error={submitted && !form.area.trim() ? "Enter area / locality" : undefined}
           />
           <Field
             label="Landmark (optional)"
