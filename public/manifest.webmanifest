@@ -1,0 +1,18 @@
+{
+  "name": "Spencer's Enterprises",
+  "short_name": "Spencers",
+  "description": "Fresh eggs and everyday essentials delivered to your doorstep.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#F4F7FB",
+  "theme_color": "#082B49",
+  "icons": [
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   ArrowRight,
   Briefcase,
@@ -9,7 +9,6 @@ import {
   ClipboardList,
   Copy,
   Egg,
-  Handshake,
   House,
   LogOut,
   MapPin,
@@ -18,7 +17,6 @@ import {
   Pencil,
   Plus,
   RefreshCw,
-  RotateCcw,
   ShieldCheck,
   Soup,
   Trash2,
@@ -48,6 +46,7 @@ type Address = {
   recipient: string;
   line1: string;
   line2: string;
+  area: string;
   city: string;
   pincode: string;
   landmark: string;
@@ -81,11 +80,9 @@ type AppData = {
   walletPaise: number;
   walletNotes: string[];
   complaints: Complaint[];
-  partnerRequests: { name: string; phone: string; area: string; note: string }[];
 };
 
-const STORAGE_KEY = "spencers-enterprises-customer-preview-v2";
-const DEMO_OTP_CODE = "123456";
+const MIN_EGG_QUANTITY = 10;
 
 const PRICE = { egg: 700, water: 3000, bottle: 15000 };
 
@@ -161,91 +158,89 @@ const EMPTY: AppData = {
   walletPaise: 0,
   walletNotes: [],
   complaints: [],
-  partnerRequests: [],
 };
 
-function createMockPreviewData(): AppData {
-  const homeAddress: Address = {
-    id: "ADDR-PREVIEW-1",
-    type: "Home",
-    label: "Home",
-    recipient: "Karthik Subramanian",
-    line1: "No. 14, 2nd Cross Street, Besant Nagar",
-    line2: "Adyar",
-    city: "Chennai",
-    pincode: "600090",
-    landmark: "Near Elliot's Beach Arch",
-  };
-  const workAddress: Address = {
-    id: "ADDR-PREVIEW-2",
-    type: "Work",
-    label: "Work",
-    recipient: "Karthik Subramanian",
-    line1: "Floor 3, Lattice Bridge Road",
-    line2: "Thiruvanmiyur",
-    city: "Chennai",
-    pincode: "600041",
-    landmark: "Opposite Marundeeswarar Temple",
-  };
-  return {
-    profile: {
-      name: "Karthik Subramanian",
-      phone: "9840123456",
-      verified: true,
+type ApiErrorBody = { ok?: boolean; error?: string };
+
+async function customerApi<T>(path: string, body?: unknown): Promise<T> {
+  const response = await fetch(path, {
+    method: body === undefined ? "GET" : "POST",
+    cache: "no-store",
+    credentials: "same-origin",
+    headers: body === undefined ? { Accept: "application/json" } : {
+      Accept: "application/json",
+      "Content-Type": "application/json",
     },
-    addresses: [homeAddress, workAddress],
-    activeAddressId: homeAddress.id,
-    quantities: { egg: 12, water: 1, milk: 0, curd: 0 },
-    noEmptyBottles: false,
-    orders: [
-      {
-        id: "SE-482190",
-        createdAt: "2026-11-15T06:45:00.000Z",
-        status: "out_for_delivery",
-        lines: [
-          { product: "egg", name: "Fresh Egg", quantity: 30 },
-          { product: "water", name: "Water Can", quantity: 2 },
-        ],
-        totalPaise: 27000,
-        deliveryOtp: "482910",
-        address: homeAddress,
-        awaitingQuote: false,
-        partnerName: "Murugan K",
-        partnerPhone: "98409 87654",
-      },
-      {
-        id: "SE-481744",
-        createdAt: "2026-11-12T07:20:00.000Z",
-        status: "delivered",
-        lines: [
-          { product: "egg", name: "Fresh Egg", quantity: 12 },
-          { product: "milk", name: "Milk", quantity: 2 },
-        ],
-        totalPaise: 8400,
-        deliveryOtp: "719204",
-        address: homeAddress,
-        awaitingQuote: false,
-        partnerName: "Senthil R",
-        partnerPhone: "98401 44512",
-      },
-      {
-        id: "SE-480912",
-        createdAt: "2026-11-08T08:10:00.000Z",
-        status: "cancelled",
-        lines: [{ product: "egg", name: "Fresh Egg", quantity: 30 }],
-        totalPaise: 21000,
-        deliveryOtp: "305811",
-        address: workAddress,
-        awaitingQuote: false,
-        refundPaise: 21000,
-      },
-    ],
-    walletPaise: 21000,
-    walletNotes: [
-      "₹210 credited to wallet for cancelled order SE-480912 (mock preview transaction).",
-    ],
-    complaints: [],
-    partnerRequests: [],
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const payload = await response.json().catch(() => ({})) as T & ApiErrorBody;
+  if (!response.ok || payload.ok === false) {
+    throw new Error(payload.error || "The request could not be completed. Please try again.");
+  }
+  return payload;
+}
+
+function mapServerAddress(row: Record<string, unknown>, recipient: string): Address {
+  const label = String(row.label ?? "Home");
+  return {
+    id: String(row.id ?? ""),
+    label,
+    type: inferAddressType(label),
+    recipient,
+    line1: String(row.door ?? ""),
+    line2: String(row.street ?? ""),
+    area: String(row.area ?? ""),
+    city: String(row.city ?? ""),
+    pincode: String(row.pincode ?? ""),
+    landmark: String(row.landmark ?? ""),
+  };
+}
+
+function mapServerOrder(row: Record<string, unknown>, recipient: string): CustomerOrder {
+  const quantity = Number(row.eggQuantity ?? row.quantity ?? 0);
+  const water = Number(row.waterCanQuantity ?? 0);
+  const milk = Number(row.milkQuantity ?? 0);
+  const curd = Number(row.curdQuantity ?? 0);
+  const addressText = String(row.deliveryAddress ?? "");
+  const addressParts = addressText.split(",").map((part) => part.trim()).filter(Boolean);
+  const pincode = /^\d{6}$/.test(addressParts.at(-1) ?? "") ? addressParts.pop()! : "";
+  const city = addressParts.length ? addressParts.pop()! : "";
+  const createdAtValue = row.createdAt;
+  const createdAt = typeof createdAtValue === "number"
+    ? new Date(createdAtValue).toISOString()
+    : new Date(String(createdAtValue ?? Date.now())).toISOString();
+  const lines: OrderLine[] = [];
+  if (quantity > 0) lines.push({ product: "egg", name: PRODUCT_NAMES.egg, quantity });
+  if (water > 0) lines.push({ product: "water", name: PRODUCT_NAMES.water, quantity: water });
+  if (milk > 0) lines.push({ product: "milk", name: PRODUCT_NAMES.milk, quantity: milk });
+  if (curd > 0) lines.push({ product: "curd", name: PRODUCT_NAMES.curd, quantity: curd });
+  const rawStatus = String(row.status ?? "placed");
+  const status = (["placed", "accepted", "preparing", "out_for_delivery", "delivered", "rejected", "cancelled"].includes(rawStatus)
+    ? rawStatus
+    : "placed") as OrderStatus;
+  return {
+    id: String(row.id ?? ""),
+    createdAt,
+    status,
+    lines,
+    totalPaise: Number(row.totalPaise ?? 0),
+    deliveryOtp: String(row.deliveryOtp ?? ""),
+    address: {
+      id: "order-address-" + String(row.id ?? ""),
+      label: String(row.addressLabel ?? "Delivery"),
+      recipient,
+      line1: addressParts.join(", "),
+      line2: "",
+      area: "",
+      city,
+      pincode,
+      landmark: "",
+    },
+    awaitingQuote: (milk > 0 && Number(row.milkUnitPricePaise ?? 0) === 0) ||
+      (curd > 0 && Number(row.curdUnitPricePaise ?? 0) === 0),
+    partnerName: String(row.partnerName ?? ""),
+    partnerPhone: String(row.partnerPhone ?? ""),
+    refundPaise: row.refundApplied ? Number(row.totalPaise ?? 0) : 0,
   };
 }
 
@@ -306,19 +301,21 @@ function QuantityControl({
   unit,
   unitSingular,
   productName,
+  minimum = 0,
 }: {
   value: number;
   onChange: (n: number) => void;
   unit: string;
   unitSingular: string;
   productName: string;
+  minimum?: number;
 }) {
   return (
     <div className="inline-flex items-center rounded-xl border border-customer-line bg-customer/70 p-1">
       <button
         type="button"
         aria-label={`Decrease ${productName} quantity`}
-        onClick={() => onChange(Math.max(0, value - 1))}
+        onClick={() => onChange(minimum > 0 && value <= minimum ? 0 : Math.max(0, value - 1))}
         disabled={value === 0}
         className="press grid h-10 w-10 place-items-center rounded-lg bg-white text-brand-dark transition hover:bg-brand-pale disabled:cursor-not-allowed disabled:opacity-40"
       >
@@ -335,7 +332,7 @@ function QuantityControl({
       <button
         type="button"
         aria-label={`Increase ${productName} quantity`}
-        onClick={() => onChange(value + 1)}
+        onClick={() => onChange(minimum > 0 && value === 0 ? minimum : value + 1)}
         className="press grid h-10 w-10 place-items-center rounded-lg bg-brand-dark text-white transition hover:bg-brand"
       >
         <Plus size={15} />
@@ -441,6 +438,7 @@ function ProductCard({
               unit={meta.unit}
               unitSingular={meta.unitSingular}
               productName={PRODUCT_NAMES[product]}
+              minimum={product === "egg" ? MIN_EGG_QUANTITY : 0}
             />
           </div>
         </div>
@@ -449,9 +447,9 @@ function ProductCard({
       {product === "egg" ? (
         <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-customer-line pt-4">
           <span className="mr-1 text-xs font-medium text-customer-muted">
-            Quick pack
+            Minimum order: 10 eggs
           </span>
-          {[6, 12, 30, 60, 120].map((n) => (
+          {[10, 12, 30, 60, 120].map((n) => (
             <button
               type="button"
               key={n}
@@ -633,6 +631,7 @@ export function SpencersCustomerApp() {
   const [data, setData] = useState<AppData>(EMPTY);
   const [hydrated, setHydrated] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
+  const [orderBusy, setOrderBusy] = useState(false);
   const [resendIn, setResendIn] = useState(0);
   const [tab, setTab] = useState<Tab>("home");
   const [orderFilter, setOrderFilter] = useState<OrderFilter>("all");
@@ -652,58 +651,110 @@ export function SpencersCustomerApp() {
     recipient: "",
     line1: "",
     line2: "",
+    area: "",
     city: "Chennai",
     pincode: "",
     landmark: "",
   });
   const [addressEditorOpen, setAddressEditorOpen] = useState(false);
   const [complaintText, setComplaintText] = useState("");
-  const [partnerOpen, setPartnerOpen] = useState(false);
-  const [partnerForm, setPartnerForm] = useState({
-    name: "",
-    phone: "",
-    area: "",
-    note: "",
-  });
 
-  useEffect(() => {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const saved = JSON.parse(raw) as Partial<AppData>;
-        const seeded = createMockPreviewData();
-        setData({
-          ...seeded,
-          ...saved,
-          profile: { ...seeded.profile, ...saved.profile },
-          quantities: { ...seeded.quantities, ...saved.quantities },
-        });
-        setNameInput(saved.profile?.name ?? seeded.profile.name);
-        setPhoneInput(saved.profile?.phone ?? seeded.profile.phone);
-      } else {
-        const seeded = createMockPreviewData();
-        setData(seeded);
-        setNameInput(seeded.profile.name);
-        setPhoneInput(seeded.profile.phone);
-      }
-    } catch {
-      const seeded = createMockPreviewData();
-      setData(seeded);
-      setNameInput(seeded.profile.name);
-      setPhoneInput(seeded.profile.phone);
-    }
-    setHydrated(true);
+  const refreshCustomerData = useCallback(async (customer: { name: string; phone: string }) => {
+    const [orderResult, addressResult, walletResult] = await Promise.all([
+      customerApi<{ orders: Record<string, unknown>[] }>("/api/native/orders"),
+      customerApi<{ addresses: Record<string, unknown>[] }>("/api/native/addresses"),
+      customerApi<{ balancePaise: number; transactions: Record<string, unknown>[] }>("/api/native/wallet"),
+    ]);
+    const phoneDigits = customer.phone.replace(/\D/g, "").slice(-10);
+    const addresses = addressResult.addresses.map((item) => mapServerAddress(item, customer.name));
+    const defaultAddress = addressResult.addresses.find((item) => item.is_default === true);
+    const activeAddressId = defaultAddress
+      ? String(defaultAddress.id ?? "")
+      : addresses[0]?.id ?? null;
+    const orders = orderResult.orders.map((item) => mapServerOrder(item, customer.name));
+    const walletNotes = walletResult.transactions.map((item) => {
+      const date = new Date(Number(item.createdAt ?? Date.now())).toLocaleDateString("en-IN");
+      return `${String(item.description ?? "Wallet transaction")} · ${money(Number(item.amountPaise ?? 0))} · ${date}`;
+    });
+    setData((current) => ({
+      ...current,
+      profile: { name: customer.name, phone: phoneDigits, verified: true },
+      addresses,
+      activeAddressId,
+      orders,
+      walletPaise: Number(walletResult.balancePaise ?? 0),
+      walletNotes,
+    }));
+    setNameInput(customer.name);
+    setPhoneInput(phoneDigits);
   }, []);
 
-  useEffect(() => {
-    if (hydrated) {
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-      } catch {
-        // Ignore storage quota errors in restricted preview environments.
-      }
+  const persistAddresses = async (addresses: Address[], defaultId: string | null) => {
+    await customerApi<{ saved: number }>("/api/native/addresses", {
+      addresses: addresses.map((address) => ({
+        id: address.id,
+        label: address.label,
+        door: address.line1,
+        street: address.line2,
+        area: address.area,
+        landmark: address.landmark,
+        city: address.city,
+        pincode: address.pincode,
+        isDefault: address.id === defaultId,
+      })),
+    });
+  };
+
+  const selectActiveAddress = async (addressId: string) => {
+    try {
+      await persistAddresses(data.addresses, addressId);
+      setData((current) => ({ ...current, activeAddressId: addressId }));
+      setAddressPickerOpen(false);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Could not update your delivery address.");
     }
-  }, [data, hydrated]);
+  };
+
+  const removeAddress = async (addressId: string) => {
+    const remaining = data.addresses.filter((address) => address.id !== addressId);
+    const nextDefaultId = data.activeAddressId === addressId ? (remaining[0]?.id ?? null) : data.activeAddressId;
+    try {
+      await persistAddresses(remaining, nextDefaultId);
+      setData((current) => ({ ...current, addresses: remaining, activeAddressId: nextDefaultId }));
+      setNotice("Delivery address removed.");
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Could not remove this address.");
+    }
+  };
+
+  useEffect(() => {
+    let active = true;
+    const bootstrap = async () => {
+      try {
+        const session = await customerApi<{
+          authenticated: boolean;
+          customer?: { name: string; phone: string };
+        }>("/api/customer-auth/session");
+        if (active && session.authenticated && session.customer) {
+          await refreshCustomerData(session.customer);
+        }
+      } catch {
+        if (active) setData(EMPTY);
+      } finally {
+        if (active) setHydrated(true);
+      }
+    };
+    void bootstrap();
+    return () => { active = false; };
+  }, [refreshCustomerData]);
+
+  useEffect(() => {
+    if (!hydrated || data.quantities.egg === 0 || data.quantities.egg >= MIN_EGG_QUANTITY) return;
+    setData((current) => ({
+      ...current,
+      quantities: { ...current.quantities, egg: MIN_EGG_QUANTITY },
+    }));
+  }, [data.quantities.egg, hydrated]);
 
   useEffect(() => {
     if (resendIn <= 0) return;
@@ -726,7 +777,6 @@ export function SpencersCustomerApp() {
     data.quantities.egg * PRICE.egg +
     data.quantities.water * PRICE.water +
     waterDeposit;
-  const hasUnpriced = data.quantities.milk > 0 || data.quantities.curd > 0;
   const selectedCount = Object.values(data.quantities).reduce(
     (sum, n) => sum + n,
     0,
@@ -760,15 +810,16 @@ export function SpencersCustomerApp() {
       ...current,
       quantities: {
         ...current.quantities,
-        [product]: Math.max(0, Math.min(999, Math.floor(quantity))),
+        [product]: product === "egg"
+          ? (Math.max(0, Math.min(999, Math.floor(quantity))) === 0 ? 0 : Math.max(MIN_EGG_QUANTITY, Math.min(999, Math.floor(quantity))))
+          : Math.max(0, Math.min(999, Math.floor(quantity))),
       },
     }));
   };
 
-  // Locally simulated OTP request (no SMS or backend calls in visual preview)
-  const sendOtp = () => {
-    const digits = phoneInput.replace(/\D/g, "");
-    if (digits.length !== 10) {
+  const sendOtp = async () => {
+    const digits = phoneInput.replace(/\D/g, "").slice(-10);
+    if (!/^[6-9]\d{9}$/.test(digits)) {
       setLoginError("Enter a valid 10-digit Indian mobile number.");
       return;
     }
@@ -779,25 +830,25 @@ export function SpencersCustomerApp() {
     setPhoneInput(digits);
     setLoginError("");
     setAuthBusy(true);
-    window.setTimeout(() => {
+    try {
+      const result = await customerApi<{ resendAfterSeconds?: number }>("/api/customer-auth/request-otp", {
+        action: "request-otp",
+        phone: digits,
+      });
       setOtpInput("");
       setOtpSent(true);
-      setResendIn(30);
+      setResendIn(Number(result.resendAfterSeconds ?? 60));
+    } catch (error) {
+      setLoginError(error instanceof Error ? error.message : "Could not send the OTP. Please try again.");
+    } finally {
       setAuthBusy(false);
-    }, 200);
+    }
   };
 
-  // Locally simulated OTP verification
-  const verifyOtp = (overrideCode?: string) => {
-    const code = (overrideCode ?? otpInput).trim();
-    if (code.length !== 6) {
-      setLoginError("Enter the 6-digit demo OTP (use 123456).");
-      return;
-    }
-    if (code !== DEMO_OTP_CODE) {
-      setLoginError(
-        `Preview mode accepts demo OTP ${DEMO_OTP_CODE} without sending an SMS.`,
-      );
+  const verifyOtp = async () => {
+    const code = otpInput.trim();
+    if (!/^\d{6}$/.test(code)) {
+      setLoginError("Enter the 6-digit OTP sent to your mobile.");
       return;
     }
     if (nameInput.trim().length < 2) {
@@ -806,41 +857,36 @@ export function SpencersCustomerApp() {
     }
     setLoginError("");
     setAuthBusy(true);
-    window.setTimeout(() => {
-      setData((current) => ({
-        ...current,
-        profile: {
-          name: nameInput.trim(),
-          phone: phoneInput.replace(/\D/g, ""),
-          verified: true,
-        },
-      }));
+    try {
+      const result = await customerApi<{ customer: { id: string; name: string; phone: string } }>("/api/customer-auth/verify-otp", {
+        action: "verify-otp",
+        phone: phoneInput,
+        code,
+        name: nameInput.trim(),
+      });
+      await refreshCustomerData(result.customer);
       setOtpSent(false);
       setOtpInput("");
+      setTab("home");
+    } catch (error) {
+      setLoginError(error instanceof Error ? error.message : "Verification failed. Please try again.");
+    } finally {
       setAuthBusy(false);
-    }, 200);
+    }
   };
 
-  const logout = () => {
-    setData((current) => ({
-      ...current,
-      profile: { ...current.profile, verified: false },
-    }));
+  const logout = async () => {
+    try {
+      await customerApi<{ ok: boolean }>("/api/customer-auth/logout", {});
+    } catch {
+      // Clear the local view even when the server session has already expired.
+    }
+    setData(EMPTY);
     setOtpSent(false);
     setOtpInput("");
     setResendIn(0);
     setLoginError("");
     setTab("home");
-  };
-
-  const resetPreviewData = () => {
-    const seeded = createMockPreviewData();
-    setData(seeded);
-    setNameInput(seeded.profile.name);
-    setPhoneInput(seeded.profile.phone);
-    setAddressEditorOpen(false);
-    setEditingAddressId(null);
-    setNotice("Mock preview data restored to initial sample state.");
   };
 
   const openNewAddressForm = () => {
@@ -851,6 +897,7 @@ export function SpencersCustomerApp() {
       recipient: data.profile.name,
       line1: "",
       line2: "",
+      area: "",
       city: "Chennai",
       pincode: "",
       landmark: "",
@@ -867,6 +914,7 @@ export function SpencersCustomerApp() {
       recipient: address.recipient,
       line1: address.line1,
       line2: address.line2,
+      area: address.area,
       city: address.city,
       pincode: address.pincode,
       landmark: address.landmark,
@@ -874,7 +922,7 @@ export function SpencersCustomerApp() {
     setAddressEditorOpen(true);
   };
 
-  const saveAddress = () => {
+  const saveAddress = async () => {
     if (!editingAddressId && data.addresses.length >= 4) {
       setNotice("You can save up to 4 addresses.");
       return;
@@ -883,12 +931,12 @@ export function SpencersCustomerApp() {
       !addressForm.label.trim() ||
       !addressForm.recipient.trim() ||
       !addressForm.line1.trim() ||
+      !addressForm.line2.trim() ||
+      !addressForm.area.trim() ||
       !addressForm.city.trim() ||
-      !/^\d{6}$/.test(addressForm.pincode)
+      !/^[0-9]{6}$/.test(addressForm.pincode)
     ) {
-      setNotice(
-        "Enter the address type/label, recipient, street address, city, and valid 6-digit pincode.",
-      );
+      setNotice("Enter the address label, recipient, door/building, street, area, city and a valid 6-digit pincode.");
       return;
     }
     const cleanAddress: Address = {
@@ -898,32 +946,48 @@ export function SpencersCustomerApp() {
       recipient: addressForm.recipient.trim(),
       line1: addressForm.line1.trim(),
       line2: addressForm.line2.trim(),
+      area: addressForm.area.trim(),
       city: addressForm.city.trim(),
       landmark: addressForm.landmark.trim(),
       id: editingAddressId ?? newId("ADDR"),
     };
-    setData((current) => {
-      const exists = current.addresses.some((a) => a.id === cleanAddress.id);
-      const nextAddresses = exists
-        ? current.addresses.map((a) =>
-            a.id === cleanAddress.id ? cleanAddress : a,
-          )
-        : [...current.addresses, cleanAddress];
-      return {
+    const exists = data.addresses.some((address) => address.id === cleanAddress.id);
+    const nextAddresses = exists
+      ? data.addresses.map((address) => address.id === cleanAddress.id ? cleanAddress : address)
+      : [...data.addresses, cleanAddress];
+    try {
+      await customerApi<{ saved: number }>("/api/native/addresses", {
+        addresses: nextAddresses.map((address) => ({
+          id: address.id,
+          label: address.label,
+          door: address.line1,
+          street: address.line2,
+          area: address.area,
+          landmark: address.landmark,
+          city: address.city,
+          pincode: address.pincode,
+          isDefault: address.id === cleanAddress.id,
+        })),
+      });
+      setData((current) => ({
         ...current,
         addresses: nextAddresses,
         activeAddressId: cleanAddress.id,
-      };
-    });
-    setEditingAddressId(null);
-    setAddressEditorOpen(false);
-    setAddressPickerOpen(false);
-    setNotice(
-      editingAddressId ? "Delivery address updated." : "Delivery address saved.",
-    );
+      }));
+      setEditingAddressId(null);
+      setAddressEditorOpen(false);
+      setAddressPickerOpen(false);
+      setNotice(editingAddressId ? "Delivery address updated." : "Delivery address saved.");
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Could not save this address. Please try again.");
+    }
   };
 
-  const placeOrder = () => {
+  const placeOrder = async () => {
+    if (data.quantities.egg > 0 && data.quantities.egg < MIN_EGG_QUANTITY) {
+      setNotice("A minimum of 10 eggs is required when ordering eggs.");
+      return;
+    }
     if (!activeAddress) {
       setTab("profile");
       openNewAddressForm();
@@ -934,75 +998,62 @@ export function SpencersCustomerApp() {
       setNotice("Choose a quantity for at least one product.");
       return;
     }
-    const lines = (Object.keys(data.quantities) as ProductKey[])
-      .filter((key) => data.quantities[key] > 0)
-      .map((key) => ({
-        product: key,
-        name: PRODUCT_NAMES[key],
-        quantity: data.quantities[key],
+    if (data.quantities.milk > 0 || data.quantities.curd > 0) {
+      setNotice("Milk and curd are not available for ordering yet.");
+      return;
+    }
+    setOrderBusy(true);
+    try {
+      const result = await customerApi<{ order: Record<string, unknown> }>("/api/native/orders", {
+        eggQuantity: data.quantities.egg,
+        waterCanQuantity: data.quantities.water,
+        milkQuantity: data.quantities.milk,
+        curdQuantity: data.quantities.curd,
+        emptyBottlesToReturn: !data.noEmptyBottles,
+        floorCount: 0,
+        address: {
+          label: activeAddress.label,
+          door: activeAddress.line1,
+          street: activeAddress.line2,
+          area: activeAddress.area,
+          landmark: activeAddress.landmark,
+          city: activeAddress.city,
+          pincode: activeAddress.pincode,
+        },
+      });
+      const placed = mapServerOrder(result.order, data.profile.name);
+      setData((current) => ({
+        ...current,
+        orders: [placed, ...current.orders.filter((order) => order.id !== placed.id)],
+        quantities: { egg: 0, water: 0, milk: 0, curd: 0 },
+        noEmptyBottles: false,
       }));
-    const order: CustomerOrder = {
-      id: newId("SE"),
-      createdAt: new Date().toISOString(),
-      status: "placed",
-      lines,
-      totalPaise: knownTotal,
-      deliveryOtp: String(Math.floor(100000 + Math.random() * 900000)),
-      address: activeAddress,
-      awaitingQuote: hasUnpriced,
-    };
-    setData((current) => ({
-      ...current,
-      orders: [order, ...current.orders],
-      quantities: { egg: 0, water: 0, milk: 0, curd: 0 },
-      noEmptyBottles: false,
-    }));
-    setOrderFilter("all");
-    setTab("activity");
-    setNotice(
-      hasUnpriced
-        ? "Mock order request placed. Milk / curd prices will be confirmed in production."
-        : "Mock order placed locally for visual preview.",
-    );
+      setOrderFilter("all");
+      setTab("activity");
+      setNotice(`Order ${placed.id} placed successfully. Track delivery updates here.`);
+      try { await refreshCustomerData({ name: data.profile.name, phone: data.profile.phone }); } catch { /* order was accepted; refresh on next visit */ }
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Could not place your order. Please try again.");
+    } finally {
+      setOrderBusy(false);
+    }
   };
 
-  const submitComplaint = () => {
+  const submitComplaint = async () => {
     const note = complaintText.trim();
     if (note.length < 8) {
       setNotice("Please describe the issue in a little more detail.");
       return;
     }
-    const item: Complaint = {
-      id: newId("SE-C"),
-      message: note,
-      createdAt: new Date().toISOString(),
-    };
-    setData((current) => ({
-      ...current,
-      complaints: [item, ...current.complaints],
-    }));
-    setComplaintText("");
-    setNotice("Mock complaint ticket saved locally as " + item.id + ".");
-  };
-
-  const submitPartner = () => {
-    if (
-      !partnerForm.name.trim() ||
-      partnerForm.phone.replace(/\D/g, "").length !== 10 ||
-      !partnerForm.area.trim()
-    ) {
-      setNotice("Enter your name, 10-digit phone number, and area.");
-      return;
+    try {
+      const result = await customerApi<{ ticketId: string }>("/api/native/complaints", { message: note });
+      const item: Complaint = { id: result.ticketId, message: note, createdAt: new Date().toISOString() };
+      setData((current) => ({ ...current, complaints: [item, ...current.complaints] }));
+      setComplaintText("");
+      setNotice("Your support request has been sent. Reference: " + result.ticketId);
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Could not submit your support request.");
     }
-    setData((current) => ({
-      ...current,
-      partnerRequests: [partnerForm, ...current.partnerRequests],
-    }));
-    setPartnerOpen(false);
-    setPartnerForm({ name: "", phone: "", area: "", note: "" });
-    setNotice(
-      "Partnership enquiry saved locally in preview mode (no external message sent).",
-    );
   };
 
   const copyDeliveryOtp = (orderId: string, otp: string) => {
@@ -1046,105 +1097,62 @@ export function SpencersCustomerApp() {
 
           <div className="mb-6 rounded-2xl bg-brand-dark p-5 text-white">
             <p className="text-xs font-medium text-sky-200">
-              Visual Preview · Simulated OTP Sign-In
+              Secure Customer Sign-In
             </p>
             <h2 className="mt-2 font-display text-2xl font-semibold">
               Welcome home.
             </h2>
             <p className="mt-1.5 text-sm leading-relaxed text-sky-100">
-              Sign in with any 10-digit mobile number to preview the ordering
-              experience. No SMS is sent.
+              Sign in with your mobile number. We will send a one-time verification code by SMS.
             </p>
           </div>
 
           {!otpSent ? (
             <div className="space-y-4">
-              <Field
-                label="Your name"
-                value={nameInput}
-                onChange={setNameInput}
-                placeholder="Enter your name"
-              />
+              <Field label="Your name" value={nameInput} onChange={setNameInput} placeholder="Enter your name" />
               <Field
                 label="Mobile number"
                 value={phoneInput}
-                onChange={(value) =>
-                  setPhoneInput(value.replace(/\D/g, "").slice(0, 10))
-                }
+                onChange={(value) => setPhoneInput(value.replace(/\D/g, "").slice(0, 10))}
                 type="tel"
                 maxLength={10}
                 placeholder="10-digit mobile number"
               />
               <button
                 type="button"
-                disabled={
-                  authBusy ||
-                  phoneInput.replace(/\D/g, "").length !== 10 ||
-                  nameInput.trim().length < 2
-                }
+                disabled={authBusy || phoneInput.replace(/\D/g, "").length !== 10 || nameInput.trim().length < 2}
                 onClick={sendOtp}
                 className="press flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-brand px-4 text-sm font-semibold text-white transition hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-45"
               >
-                {authBusy ? "Preparing demo OTP..." : "Send mock OTP"}
+                {authBusy ? "Sending verification code..." : "Send verification code"}
                 <ArrowRight size={16} />
-              </button>
-              <button
-                type="button"
-                onClick={resetPreviewData}
-                className="flex min-h-11 w-full items-center justify-center rounded-xl border border-customer-line text-xs font-semibold text-brand-dark hover:bg-customer"
-              >
-                Continue directly with demo customer
               </button>
             </div>
           ) : (
             <div className="space-y-4">
               <p className="text-sm leading-relaxed text-customer-muted">
-                Simulated verification for{" "}
-                <strong className="text-customer-ink">+91 {phoneInput}</strong>.
-                Enter demo code{" "}
-                <strong className="font-mono text-brand-dark">
-                  {DEMO_OTP_CODE}
-                </strong>{" "}
-                below.
+                Enter the 6-digit code sent to <strong className="text-customer-ink">+91 {phoneInput}</strong>.
               </p>
               <Field
-                label="One-time password (simulated)"
+                label="One-time password"
                 value={otpInput}
-                onChange={(value) =>
-                  setOtpInput(value.replace(/\D/g, "").slice(0, 6))
-                }
+                onChange={(value) => setOtpInput(value.replace(/\D/g, "").slice(0, 6))}
                 type="text"
                 maxLength={6}
-                placeholder={DEMO_OTP_CODE}
+                placeholder="6-digit code"
               />
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOtpInput(DEMO_OTP_CODE);
-                    verifyOtp(DEMO_OTP_CODE);
-                  }}
-                  className="min-h-12 rounded-xl border border-brand/30 bg-brand-pale px-3.5 text-xs font-semibold text-brand-dark hover:bg-brand-pale/80"
-                >
-                  Fill {DEMO_OTP_CODE}
-                </button>
-                <button
-                  type="button"
-                  disabled={authBusy || otpInput.length !== 6}
-                  onClick={() => verifyOtp()}
-                  className="press flex min-h-12 flex-1 items-center justify-center rounded-xl bg-brand px-4 text-sm font-semibold text-white transition hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-45"
-                >
-                  {authBusy ? "Verifying..." : "Verify & continue"}
-                </button>
-              </div>
+              <button
+                type="button"
+                disabled={authBusy || otpInput.length !== 6}
+                onClick={verifyOtp}
+                className="press flex min-h-12 w-full items-center justify-center rounded-xl bg-brand px-4 text-sm font-semibold text-white transition hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                {authBusy ? "Verifying..." : "Verify & continue"}
+              </button>
               <div className="flex items-center justify-between gap-3 text-sm">
                 <button
                   type="button"
-                  onClick={() => {
-                    setOtpSent(false);
-                    setOtpInput("");
-                    setResendIn(0);
-                  }}
+                  onClick={() => { setOtpSent(false); setOtpInput(""); setResendIn(0); }}
                   className="min-h-11 py-2 font-medium text-brand hover:underline"
                 >
                   Change mobile number
@@ -1155,7 +1163,7 @@ export function SpencersCustomerApp() {
                   onClick={sendOtp}
                   className="min-h-11 py-2 font-medium text-brand hover:underline disabled:text-customer-muted disabled:no-underline"
                 >
-                  {resendIn > 0 ? `Resend in ${resendIn}s` : "Resend mock OTP"}
+                  {resendIn > 0 ? `Resend in ${resendIn}s` : "Resend code"}
                 </button>
               </div>
             </div>
@@ -1172,7 +1180,7 @@ export function SpencersCustomerApp() {
 
           <div className="mt-6 flex items-center justify-center gap-2 border-t border-customer-line pt-4 text-xs text-customer-muted">
             <ShieldCheck size={14} className="shrink-0 text-brand" />
-            <span>Local UI preview only — no real SMS or backend session</span>
+            <span>Your mobile number is protected by secure verification.</span>
           </div>
         </section>
       </main>
@@ -1221,7 +1229,7 @@ export function SpencersCustomerApp() {
     <div className="min-h-screen bg-customer pb-24 text-customer-ink md:pb-12">
       {/* Slim Prototype Disclosure Bar */}
       <div className="border-b border-customer-line bg-brand-pale/70 px-4 py-1.5 text-center text-xs text-brand-dark">
-        Visual UI/UX Prototype · Using local mock customer data, addresses, orders &amp; simulated OTP (no live APIs)
+        Live customer account · Secure SMS verification
       </div>
 
       {/* 3-Zone Top Bar */}
@@ -1279,7 +1287,7 @@ export function SpencersCustomerApp() {
             >
               <MapPin size={14} className="shrink-0 text-brand" />
               <span className="truncate whitespace-nowrap">
-                {activeAddress.label} · {activeAddress.pincode}
+                {activeAddress ? `${activeAddress?.label ?? "Add delivery address"} · ${activeAddress.pincode}` : "Add delivery address"}
               </span>
               <ChevronDown size={14} className="shrink-0 text-customer-muted" />
             </button>
@@ -1320,8 +1328,7 @@ export function SpencersCustomerApp() {
                       Deliver your Home Needs
                     </h1>
                     <p className="mt-2 text-sm leading-relaxed text-sky-100">
-                      Fresh eggs, 20L drinking water cans, milk and curd — simple
-                      everyday ordering to your doorstep.
+                      Fresh eggs and 20L drinking water cans, delivered to your doorstep.
                     </p>
                   </div>
                   <div className="hidden sm:block">
@@ -1345,13 +1352,13 @@ export function SpencersCustomerApp() {
                       <p className="text-xs font-medium text-customer-muted">
                         Delivering to ·{" "}
                         <span className="font-semibold text-brand-dark">
-                          {activeAddress.label}
+                          {activeAddress?.label ?? "Add delivery address"}
                         </span>
                       </p>
                       <p className="truncate text-sm font-medium text-customer-ink">
-                        {activeAddress.line1}
-                        {activeAddress.line2 ? `, ${activeAddress.line2}` : ""},{" "}
-                        {activeAddress.city} – {activeAddress.pincode}
+                        {activeAddress?.line1 ?? "No address saved yet"}
+                        {activeAddress?.line2 ? `, ${activeAddress.line2}` : ""},{" "}
+                        {activeAddress ? `${activeAddress.area}, ${activeAddress.city} – ${activeAddress.pincode}` : "Add an address to continue"}
                       </p>
                     </div>
                     <ChevronDown
@@ -1377,7 +1384,7 @@ export function SpencersCustomerApp() {
                 {addressPickerOpen ? (
                   <div className="mt-3 space-y-2 border-t border-customer-line pt-3">
                     {data.addresses.map((addr) => {
-                      const selected = addr.id === activeAddress.id;
+                      const selected = addr.id === activeAddress?.id;
                       const addrType = inferAddressType(addr.label, addr.type);
                       const TypeIcon =
                         ADDRESS_TYPES.find((t) => t.id === addrType)?.icon ??
@@ -1386,13 +1393,7 @@ export function SpencersCustomerApp() {
                         <button
                           key={addr.id}
                           type="button"
-                          onClick={() => {
-                            setData((s) => ({
-                              ...s,
-                              activeAddressId: addr.id,
-                            }));
-                            setAddressPickerOpen(false);
-                          }}
+                          onClick={() => { void selectActiveAddress(addr.id); }}
                           className={
                             "flex min-h-12 w-full items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-colors " +
                             (selected
@@ -1505,43 +1506,12 @@ export function SpencersCustomerApp() {
                       setData((s) => ({ ...s, noEmptyBottles: v }))
                     }
                   />
-                  <ProductCard
-                    product="milk"
-                    quantity={data.quantities.milk}
-                    setQuantity={(n) => setQuantity("milk", n)}
-                    noEmptyBottles={data.noEmptyBottles}
-                    setNoEmptyBottles={() => undefined}
-                  />
-                  <ProductCard
-                    product="curd"
-                    quantity={data.quantities.curd}
-                    setQuantity={(n) => setQuantity("curd", n)}
-                    noEmptyBottles={data.noEmptyBottles}
-                    setNoEmptyBottles={() => undefined}
-                  />
+
+
                 </div>
               </section>
 
-              {/* Partner Callout */}
-              <button
-                type="button"
-                onClick={() => setPartnerOpen(true)}
-                className="flex min-h-16 w-full items-center gap-3.5 rounded-2xl border border-customer-line bg-white p-4 text-left transition hover:border-brand/35"
-              >
-                <div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-brand-pale text-brand">
-                  <Handshake size={22} />
-                </div>
-                <span className="min-w-0 flex-1">
-                  <strong className="block text-sm font-semibold text-customer-ink">
-                    Partner with us
-                  </strong>
-                  <span className="mt-0.5 block text-xs text-customer-muted">
-                    Interested in supplying or distributing with Spencer's
-                    Enterprises?
-                  </span>
-                </span>
-                <ArrowRight size={17} className="shrink-0 text-brand" />
-              </button>
+
             </div>
 
             {/* Right / Sticky Order Summary Column */}
@@ -1590,34 +1560,15 @@ export function SpencersCustomerApp() {
                       value={waterDeposit}
                     />
                   ) : null}
-                  {data.quantities.milk > 0 ? (
-                    <PriceRow
-                      label="Milk"
-                      detail={`${data.quantities.milk} ${data.quantities.milk === 1 ? "unit" : "units"} · price to be confirmed`}
-                      value={0}
-                    />
-                  ) : null}
-                  {data.quantities.curd > 0 ? (
-                    <PriceRow
-                      label="Curd"
-                      detail={`${data.quantities.curd} ${data.quantities.curd === 1 ? "unit" : "units"} · price to be confirmed`}
-                      value={0}
-                    />
-                  ) : null}
                   {selectedCount === 0 ? (
                     <p className="rounded-xl bg-customer/70 px-3.5 py-4 text-center text-xs leading-relaxed text-customer-muted">
-                      Select eggs, water cans, milk, or curd to see your itemized
-                      total here.
+                      Choose eggs or water cans to see your itemized total here.
                     </p>
                   ) : null}
                   <div className="border-t border-customer-line pt-3.5">
                     <PriceRow
                       label="Total"
-                      detail={
-                        hasUnpriced
-                          ? "Excludes items awaiting price confirmation"
-                          : "Order total"
-                      }
+                      detail="Order total"
                       value={knownTotal}
                     />
                   </div>
@@ -1626,26 +1577,21 @@ export function SpencersCustomerApp() {
                 <button
                   type="button"
                   onClick={placeOrder}
-                  disabled={selectedCount === 0}
+                  disabled={selectedCount === 0 || orderBusy || (data.quantities.egg > 0 && data.quantities.egg < MIN_EGG_QUANTITY) || !activeAddress}
                   className="press mt-5 flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-brand px-4 text-sm font-semibold text-white transition hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-40"
                 >
-                  {hasUnpriced ? "Submit order request" : "Place mock order"}
+                  {orderBusy ? "Placing order…" : "Place order"}
                   <ArrowRight size={17} />
                 </button>
 
-                {hasUnpriced ? (
-                  <p className="mt-2.5 text-center text-xs leading-relaxed text-customer-muted">
-                    Milk / curd prices will be confirmed by the Spencer's team
-                    before payment.
-                  </p>
-                ) : null}
+
 
                 <p className="mt-4 border-t border-customer-line pt-3 text-center text-xs leading-relaxed text-customer-muted">
                   Direct street delivery to{" "}
                   <strong className="font-medium text-customer-ink">
-                    {activeAddress.label}
+                    {activeAddress?.label ?? "Add delivery address"}
                   </strong>{" "}
-                  — no slot or payment-mode step needed.
+                  — cash on delivery.
                 </p>
               </section>
             </aside>
@@ -1660,7 +1606,7 @@ export function SpencersCustomerApp() {
                   Order Status
                 </h2>
                 <p className="mt-1 text-sm text-customer-muted">
-                  Track your mock orders, delivery partners, and OTPs
+                  Track your orders, delivery partner and delivery OTP.
                 </p>
               </div>
               <div className="inline-flex rounded-xl border border-customer-line bg-white p-1">
@@ -1843,8 +1789,7 @@ export function SpencersCustomerApp() {
                   ) : null}
 
                   <p className="mt-3 text-xs text-customer-muted">
-                    Deliver to: {order.address.label} · {order.address.line1},{" "}
-                    {order.address.city} – {order.address.pincode}
+                    Deliver to: {order.address.label} · {order.address.line1}, {order.address.line2}, {order.address.area}, {order.address.city} – {order.address.pincode}
                   </p>
                 </article>
               );
@@ -1859,7 +1804,7 @@ export function SpencersCustomerApp() {
                 Wallet
               </h2>
               <p className="mt-1 text-sm text-customer-muted">
-                Refunds from cancelled orders appear here (local preview data).
+                Refunds from eligible cancelled orders appear here.
               </p>
             </div>
 
@@ -1921,14 +1866,7 @@ export function SpencersCustomerApp() {
                 </p>
               </div>
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={resetPreviewData}
-                  className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-customer-line bg-white px-3 text-xs font-semibold text-customer-ink hover:bg-customer"
-                >
-                  <RotateCcw size={14} />
-                  Reset mock data
-                </button>
+
                 <button
                   type="button"
                   onClick={logout}
@@ -1953,7 +1891,7 @@ export function SpencersCustomerApp() {
               </div>
               <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
                 <Check size={15} />
-                Mobile verified (preview mode)
+                Mobile number verified
               </p>
             </div>
 
@@ -1975,7 +1913,7 @@ export function SpencersCustomerApp() {
 
               <div className="mt-4 grid gap-3 sm:grid-cols-2">
                 {data.addresses.map((address) => {
-                  const isActive = activeAddress.id === address.id;
+                  const isActive = activeAddress?.id === address.id;
                   const addrType = inferAddressType(
                     address.label,
                     address.type,
@@ -1995,9 +1933,7 @@ export function SpencersCustomerApp() {
                     >
                       <button
                         type="button"
-                        onClick={() =>
-                          setData((s) => ({ ...s, activeAddressId: address.id }))
-                        }
+                        onClick={() => { void selectActiveAddress(address.id); }}
                         className="flex w-full items-start gap-3 text-left"
                       >
                         <div
@@ -2025,9 +1961,7 @@ export function SpencersCustomerApp() {
                             {address.recipient}
                           </p>
                           <p className="mt-0.5 text-xs leading-relaxed text-customer-muted">
-                            {address.line1}
-                            {address.line2 ? `, ${address.line2}` : ""},{" "}
-                            {address.city} – {address.pincode}
+                            {address.line1}, {address.line2}, {address.area}, {address.city} – {address.pincode}
                           </p>
                           {address.landmark ? (
                             <p className="mt-0.5 text-[11px] text-customer-muted">
@@ -2049,21 +1983,7 @@ export function SpencersCustomerApp() {
                         {data.addresses.length > 1 ? (
                           <button
                             type="button"
-                            onClick={() =>
-                              setData((s) => {
-                                const remaining = s.addresses.filter(
-                                  (a) => a.id !== address.id,
-                                );
-                                return {
-                                  ...s,
-                                  addresses: remaining,
-                                  activeAddressId:
-                                    s.activeAddressId === address.id
-                                      ? (remaining[0]?.id ?? null)
-                                      : s.activeAddressId,
-                                };
-                              })
-                            }
+                            onClick={() => { void removeAddress(address.id); }}
                             className="inline-flex min-h-8 items-center gap-1 text-xs font-medium text-red-700 hover:underline"
                           >
                             <Trash2 size={12} />
@@ -2107,8 +2027,7 @@ export function SpencersCustomerApp() {
                 Complaint &amp; Support
               </h3>
               <p className="mt-1 text-xs text-customer-muted">
-                Describe an issue with an order or delivery. Tickets are stored
-                locally in this preview.
+                Describe an issue with an order or delivery. Your request is sent securely to the support team.
               </p>
               <textarea
                 value={complaintText}
@@ -2123,7 +2042,7 @@ export function SpencersCustomerApp() {
                 className="press mt-3 flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-brand px-4 text-sm font-semibold text-white transition hover:bg-brand-dark sm:w-auto sm:px-6"
               >
                 <MessageCircle size={16} />
-                Submit local ticket
+                Submit support request
               </button>
               {data.complaints.map((item) => (
                 <div
@@ -2149,81 +2068,6 @@ export function SpencersCustomerApp() {
         activeOrderCount={activeOrders.length}
       />
 
-      {partnerOpen ? (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/55 p-3 backdrop-blur-xs sm:items-center">
-          <section className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl">
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <p className="text-xs font-semibold text-brand">
-                  Spencer's Enterprises
-                </p>
-                <h2 className="mt-1 font-display text-xl font-semibold text-customer-ink">
-                  Partner with us
-                </h2>
-                <p className="mt-1 text-sm text-customer-muted">
-                  Share your details to save a local partnership enquiry in this
-                  preview.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPartnerOpen(false)}
-                aria-label="Close partnership form"
-                className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-customer text-customer-ink hover:bg-brand-pale"
-              >
-                <X size={18} />
-              </button>
-            </div>
-            <div className="mt-4 space-y-3.5">
-              <Field
-                label="Your name"
-                value={partnerForm.name}
-                onChange={(v) => setPartnerForm((s) => ({ ...s, name: v }))}
-                placeholder="Name"
-              />
-              <Field
-                label="Mobile number"
-                value={partnerForm.phone}
-                onChange={(v) =>
-                  setPartnerForm((s) => ({
-                    ...s,
-                    phone: v.replace(/\D/g, "").slice(0, 10),
-                  }))
-                }
-                placeholder="10-digit number"
-                type="tel"
-                maxLength={10}
-              />
-              <Field
-                label="Area / locality"
-                value={partnerForm.area}
-                onChange={(v) => setPartnerForm((s) => ({ ...s, area: v }))}
-                placeholder="Your area in Chennai"
-              />
-              <Field
-                label="Anything else? (optional)"
-                value={partnerForm.note}
-                onChange={(v) => setPartnerForm((s) => ({ ...s, note: v }))}
-                placeholder="Tell us more"
-              />
-              <button
-                type="button"
-                onClick={submitPartner}
-                className="press min-h-12 w-full rounded-xl bg-brand text-sm font-semibold text-white transition hover:bg-brand-dark"
-              >
-                Save partnership enquiry
-              </button>
-              <button
-                type="button"
-                onClick={() => setPartnerOpen(false)}
-                className="min-h-11 w-full text-sm font-medium text-customer-muted hover:text-customer-ink"
-              >
-                Maybe later
-              </button>
-            </div>
-          </section>
-        </div>
-      ) : null}
     </div>
   );
 }
@@ -2382,23 +2226,27 @@ function AddressForm({
         </div>
 
         <Field
-          label="Flat / house / building and street"
+          label="Door / flat / building"
           value={form.line1}
           onChange={(v) => update("line1", v)}
-          placeholder="Door no., building, street name"
-          error={
-            submitted && !form.line1.trim()
-              ? "Enter house/building & street"
-              : undefined
-          }
+          placeholder="Door number, flat or building"
+          error={submitted && !form.line1.trim() ? "Enter door / building details" : undefined}
         />
 
         <div className="grid gap-3.5 sm:grid-cols-2">
           <Field
-            label="Area / locality (optional)"
+            label="Street / road"
             value={form.line2}
             onChange={(v) => update("line2", v)}
-            placeholder="e.g., Besant Nagar, Adyar"
+            placeholder="Street or road name"
+            error={submitted && !form.line2.trim() ? "Enter street / road" : undefined}
+          />
+          <Field
+            label="Area / locality"
+            value={form.area}
+            onChange={(v) => update("area", v)}
+            placeholder="Area or locality"
+            error={submitted && !form.area.trim() ? "Enter area / locality" : undefined}
           />
           <Field
             label="Landmark (optional)"

@@ -112,7 +112,7 @@ function session(): Session {
     support: [
       {
         from: "desk",
-        text: "Eggsclusive desk · Chennai. Write in English or Tamil. Broken eggs are handled from the order, not here.",
+        text: "Spencer's Enterprises desk · Chennai. Write in English or Tamil. Broken eggs are handled from the order, not here.",
         at: new Date().toISOString(),
       },
     ],
@@ -222,16 +222,32 @@ export const useEggs = create<EggsState>()(
           set({ flash: say(bi("Not enough eggs at this shop.", "இந்தக் கடையில் போதிய முட்டை இல்லை.")) });
           return;
         }
+        if (!Number.isInteger(pack) || pack <= 0) return;
         const cart = [...s.cart];
         const idx = cart.findIndex((l) => l.productId === productId && l.pack === pack);
-        const nextQty = (idx >= 0 ? cart[idx].qtyPacks : 0) + 1;
+        const eggsAlreadyInCart = cart.reduce((sum, line) => sum + line.pack * line.qtyPacks, 0);
+        const quantityToAdd = eggsAlreadyInCart < 10
+          ? Math.max(1, Math.ceil((10 - eggsAlreadyInCart) / pack))
+          : 1;
+        const nextQty = (idx >= 0 ? cart[idx].qtyPacks : 0) + quantityToAdd;
         if (pack * nextQty > row.stockEggs) {
-          set({ flash: say(bi("That is the last of this pack.", "இந்தப் பொதியின் கடைசி அளவு இது.")) });
+          set({ flash: say(bi("There is not enough stock to meet the 10-egg minimum.", "10 முட்டை குறைந்தபட்ச அளவுக்கு போதிய இருப்பு இல்லை.")) });
           return;
         }
         if (idx >= 0) cart[idx] = { ...cart[idx], qtyPacks: nextQty };
-        else cart.push({ productId, pack, qtyPacks: 1 });
-        set({ cart, cartVendorId: vendorId, flash: say(bi("Added to the basket.", "கூடையில் சேர்க்கப்பட்டது.")) });
+        else cart.push({ productId, pack, qtyPacks: quantityToAdd });
+        set({
+          cart,
+          cartVendorId: vendorId,
+          flash: say(bi(
+            eggsAlreadyInCart < 10
+              ? `Minimum order applied. Added enough packs to reach at least 10 eggs.`
+              : "Added to the basket.",
+            eggsAlreadyInCart < 10
+              ? "குறைந்தபட்ச ஆர்டர் அளவுக்கு தேவையான பொதிகள் சேர்க்கப்பட்டன."
+              : "கூடையில் சேர்க்கப்பட்டது.",
+          )),
+        });
       },
       setLineQty: (productId, pack, qtyPacks) => {
         const s = get();
@@ -261,6 +277,14 @@ export const useEggs = create<EggsState>()(
       placeOrder: ({ slotId, date, method, useWallet }) => {
         const s = get();
         if (!s.address || !s.cartVendorId || s.cart.length === 0) return null;
+        const totalEggs = s.cart.reduce((sum, line) => sum + line.pack * line.qtyPacks, 0);
+        if (totalEggs < 10) {
+          set({ flash: say(bi(
+            `A minimum order of 10 eggs is required. Add ${10 - totalEggs} more.`,
+            `குறைந்தபட்ச ஆர்டர் 10 முட்டைகள். மேலும் ${10 - totalEggs} சேர்க்கவும்.`,
+          )) });
+          return null;
+        }
         const demand = s.cart.map((l) => ({ productId: l.productId, eggs: l.pack * l.qtyPacks }));
         const decision = rankVendors({
           streetId: s.address.streetId,
@@ -573,14 +597,16 @@ export const useEggs = create<EggsState>()(
       topUp: (paise) => set({ walletPaise: get().walletPaise + paise, flash: say(bi("Wallet topped up.", "பணப்பை நிரப்பப்பட்டது.")) }),
       createSub: ({ productId, pack, qtyPacks, cadence, slotId }) => {
         const s = get();
-        if (!s.address || !s.cartVendorId) return;
+        if (!s.address || !s.cartVendorId || !Number.isInteger(pack) || pack <= 0) return;
         const row = s.vendorProducts.find((p) => p.vendorId === s.cartVendorId && p.productId === productId && p.active);
         if (!row) return;
+        const minimumPacks = Math.ceil(10 / pack);
+        const safeQtyPacks = Math.max(minimumPacks, Math.floor(qtyPacks));
         const sub = {
           id: nid("sub"),
           productId,
           pack,
-          qtyPacks,
+          qtyPacks: safeQtyPacks,
           cadence,
           slotId,
           status: "active" as const,
@@ -615,7 +641,8 @@ export const useEggs = create<EggsState>()(
         let audits = [...s.audits];
         const subscriptions = s.subscriptions.map((sub) => {
           if (sub.status !== "active" || sub.nextDate > clock.isoDate || sub.skipDates.includes(sub.nextDate)) return sub;
-          const eggs = sub.pack * sub.qtyPacks;
+          const safeQtyPacks = Math.max(sub.qtyPacks, Math.ceil(10 / sub.pack));
+          const eggs = sub.pack * safeQtyPacks;
           const decision = rankVendors({
             streetId: sub.address.streetId,
             streets: s.streets,
@@ -645,7 +672,7 @@ export const useEggs = create<EggsState>()(
               businessName: s.profile.businessName,
               address: sub.address,
               vendorId: sub.vendorId,
-              lines: [{ productId: sub.productId, pack: sub.pack, qtyPacks: sub.qtyPacks, pricePerEggPaise: sub.pricePerEggPaise }],
+              lines: [{ productId: sub.productId, pack: sub.pack, qtyPacks: safeQtyPacks, pricePerEggPaise: sub.pricePerEggPaise }],
               slotId: sub.slotId,
               date: sub.nextDate,
               method: "cod" as const,
@@ -665,7 +692,7 @@ export const useEggs = create<EggsState>()(
             row.vendorId === sub.vendorId && row.productId === sub.productId ? { ...row, stockEggs: row.stockEggs - eggs } : row,
           );
           capacities = takeSeat(capacities, sub.vendorId, sub.slotId, sub.nextDate);
-          return { ...sub, nextDate: addDays(sub.nextDate, sub.cadence === "daily" ? 1 : 7) };
+          return { ...sub, qtyPacks: safeQtyPacks, nextDate: addDays(sub.nextDate, sub.cadence === "daily" ? 1 : 7) };
         });
         set({
           orders,

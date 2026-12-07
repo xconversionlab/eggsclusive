@@ -209,6 +209,10 @@ private fun SpencersApp() {
     var waterCanIncluded by rememberSaveable { mutableStateOf(false) }
     var placingOrder by remember { mutableStateOf(false) }
 
+    LaunchedEffect(eggQuantity) {
+        if (eggQuantity in 1 until 10) eggQuantity = 10
+    }
+
     LaunchedEffect(Unit) {
         delay(950)
         showSplash = false
@@ -261,6 +265,10 @@ private fun SpencersApp() {
     }
     fun placeOrder() {
         if (placingOrder) return
+        if (eggQuantity in 1 until 10) {
+            scope.launch { snackbar.showSnackbar("A minimum of 10 eggs is required when ordering eggs.") }
+            return
+        }
         if (!profile.isReady || sessionToken.isBlank()) {
             tab = MainTab.Profile
             scope.launch { snackbar.showSnackbar("Complete your verified mobile profile and delivery address first.") }
@@ -621,7 +629,7 @@ private fun SpencersApp() {
                         noEmptyBottles = false
                     },
                     eggQuantity = eggQuantity,
-                    onEggQuantityChange = { eggQuantity = it.coerceIn(0, 360) },
+                    onEggQuantityChange = { eggQuantity = if (it <= 0) 0 else it.coerceIn(10, 360) },
                     waterQuantity = waterQuantity,
                     onWaterQuantityChange = { waterQuantity = it.coerceIn(1, 30) },
                     milkQuantity = milkQuantity,
@@ -856,7 +864,7 @@ private fun OrderScreen(
                             description = "Decrease egg quantity",
                             enabled = eggQuantity > 0,
                             isIncrease = false,
-                        ) { onEggQuantityChange(eggQuantity - 1) }
+                        ) { onEggQuantityChange(if (eggQuantity <= 10) 0 else eggQuantity - 1) }
                         AnimatedContent(
                             targetState = eggQuantity,
                             transitionSpec = {
@@ -877,9 +885,10 @@ private fun OrderScreen(
                             description = "Increase egg quantity",
                             enabled = eggQuantity < 360,
                             isIncrease = true,
-                        ) { onEggQuantityChange(eggQuantity + 1) }
+                        ) { onEggQuantityChange(if (eggQuantity == 0) 10 else eggQuantity + 1) }
                     }
                 }
+                Text("Minimum order: 10 eggs", color = Muted, fontSize = 10.sp)
             }
         }
 
@@ -901,7 +910,7 @@ private fun OrderScreen(
                         Text("20L Water Can", color = Navy, fontWeight = FontWeight.Bold, fontSize = 9.sp)
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("Water Can · Optional", color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
+                        Text("Water Can", color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
                         Text("₹30 per can", color = Blue, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     }
                     Column(horizontalAlignment = Alignment.End) {
@@ -910,7 +919,7 @@ private fun OrderScreen(
                             Text("Added · Tap to remove", color = Muted, fontSize = 9.sp)
                         } else {
                             Text("Add +", color = Blue, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
-                            Text("Optional", color = Muted, fontSize = 9.sp)
+                            Text("Tap to add", color = Muted, fontSize = 9.sp)
                         }
                     }
                 }
