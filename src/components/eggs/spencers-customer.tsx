@@ -80,7 +80,6 @@ type AppData = {
   walletPaise: number;
   walletNotes: string[];
   complaints: Complaint[];
-  partnerRequests: { name: string; phone: string; area: string; note: string }[];
 };
 
 const MIN_EGG_QUANTITY = 10;
@@ -159,7 +158,6 @@ const EMPTY: AppData = {
   walletPaise: 0,
   walletNotes: [],
   complaints: [],
-  partnerRequests: [],
 };
 
 type ApiErrorBody = { ok?: boolean; error?: string };
