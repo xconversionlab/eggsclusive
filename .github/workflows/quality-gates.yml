@@ -50,6 +50,9 @@ jobs:
       - name: Install dependencies from the clean lockfile
         run: npm ci
 
+      - name: Generate TanStack route tree
+        run: npm run build:dev
+
       - name: TypeScript
         run: npm run typecheck
 
