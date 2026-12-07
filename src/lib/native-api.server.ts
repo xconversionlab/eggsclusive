@@ -253,6 +253,9 @@ export async function createNativeOrder(request: Request, body: unknown) {
   const emptyBottlesToReturn = value.emptyBottlesToReturn !== false;
   const floorCount = Number.isInteger(value.floorCount) ? Number(value.floorCount) : 0;
 
+  if (Number.isInteger(eggQuantity) && eggQuantity > 0 && eggQuantity < 10) {
+    return { ok: false as const, status: 400, error: "A minimum of 10 eggs is required when ordering eggs." };
+  }
   if (!Number.isInteger(eggQuantity) || eggQuantity < 0 || eggQuantity > 360 ||
       !Number.isInteger(waterCanQuantity) || waterCanQuantity < 0 || waterCanQuantity > 30 ||
       !Number.isInteger(milkQuantity) || milkQuantity < 0 || milkQuantity > 60 ||
