@@ -293,7 +293,7 @@ export function SuperAdminApp() {
         <div className="w-full max-w-md">
           <div className="mb-7 flex items-center gap-3">
             <div className="grid h-12 w-12 place-items-center rounded-2xl bg-sky-400 text-[#071426]"><Egg size={25} /></div>
-            <div><p className="text-[10px] font-extrabold tracking-[.22em] text-sky-300">EGGSCLUSIVE</p><p className="text-lg font-bold">Platform Control</p></div>
+            <div><p className="text-[10px] font-extrabold tracking-[.22em] text-sky-300">SPENCER'S ENTERPRISES</p><p className="text-lg font-bold">Platform Control</p></div>
           </div>
           <div className="rounded-3xl border border-white/10 bg-white/[.06] p-6 shadow-2xl">
             <div className="mb-5 flex h-12 w-12 items-center justify-center rounded-2xl bg-white/10 text-sky-300"><LockKeyhole size={22} /></div>
@@ -327,7 +327,7 @@ export function SuperAdminApp() {
             <div className="flex items-center gap-3">
               <div className="grid h-11 w-11 place-items-center rounded-2xl bg-sky-400 text-[#071426]"><Egg size={23} /></div>
               <div>
-                <p className="text-[10px] font-extrabold tracking-[.2em] text-sky-300">EGGSCLUSIVE · PLATFORM</p>
+                <p className="text-[10px] font-extrabold tracking-[.2em] text-sky-300">SPENCER'S ENTERPRISES · PLATFORM</p>
                 <h1 className="text-xl font-extrabold">Super Admin</h1>
               </div>
               <span className="ml-1 hidden rounded-full border border-emerald-400/25 bg-emerald-400/10 px-2.5 py-1 text-[10px] font-bold text-emerald-300 sm:inline-flex"><span className="mr-1.5 mt-1 h-1.5 w-1.5 rounded-full bg-emerald-400" /> Connected</span>
