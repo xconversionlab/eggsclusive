@@ -634,6 +634,7 @@ export function SpencersCustomerApp() {
   const [data, setData] = useState<AppData>(EMPTY);
   const [hydrated, setHydrated] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
+  const [orderBusy, setOrderBusy] = useState(false);
   const [resendIn, setResendIn] = useState(0);
   const [tab, setTab] = useState<Tab>("home");
   const [orderFilter, setOrderFilter] = useState<OrderFilter>("all");
@@ -894,7 +895,7 @@ export function SpencersCustomerApp() {
     setAddressEditorOpen(true);
   };
 
-  const saveAddress = () => {
+  const saveAddress = async () => {
     if (!editingAddressId && data.addresses.length >= 4) {
       setNotice("You can save up to 4 addresses.");
       return;
@@ -903,12 +904,12 @@ export function SpencersCustomerApp() {
       !addressForm.label.trim() ||
       !addressForm.recipient.trim() ||
       !addressForm.line1.trim() ||
+      !addressForm.line2.trim() ||
+      !addressForm.area.trim() ||
       !addressForm.city.trim() ||
-      !/^\d{6}$/.test(addressForm.pincode)
+      !/^\\d{6}$/.test(addressForm.pincode)
     ) {
-      setNotice(
-        "Enter the address type/label, recipient, street address, city, and valid 6-digit pincode.",
-      );
+      setNotice("Enter the address label, recipient, door/building, street, area, city and a valid 6-digit pincode.");
       return;
     }
     const cleanAddress: Address = {
@@ -918,32 +919,44 @@ export function SpencersCustomerApp() {
       recipient: addressForm.recipient.trim(),
       line1: addressForm.line1.trim(),
       line2: addressForm.line2.trim(),
+      area: addressForm.area.trim(),
       city: addressForm.city.trim(),
       landmark: addressForm.landmark.trim(),
       id: editingAddressId ?? newId("ADDR"),
     };
-    setData((current) => {
-      const exists = current.addresses.some((a) => a.id === cleanAddress.id);
-      const nextAddresses = exists
-        ? current.addresses.map((a) =>
-            a.id === cleanAddress.id ? cleanAddress : a,
-          )
-        : [...current.addresses, cleanAddress];
-      return {
+    const exists = data.addresses.some((address) => address.id === cleanAddress.id);
+    const nextAddresses = exists
+      ? data.addresses.map((address) => address.id === cleanAddress.id ? cleanAddress : address)
+      : [...data.addresses, cleanAddress];
+    try {
+      await customerApi<{ saved: number }>("/api/native/addresses", {
+        addresses: nextAddresses.map((address) => ({
+          id: address.id,
+          label: address.label,
+          door: address.line1,
+          street: address.line2,
+          area: address.area,
+          landmark: address.landmark,
+          city: address.city,
+          pincode: address.pincode,
+          isDefault: address.id === cleanAddress.id,
+        })),
+      });
+      setData((current) => ({
         ...current,
         addresses: nextAddresses,
         activeAddressId: cleanAddress.id,
-      };
-    });
-    setEditingAddressId(null);
-    setAddressEditorOpen(false);
-    setAddressPickerOpen(false);
-    setNotice(
-      editingAddressId ? "Delivery address updated." : "Delivery address saved.",
-    );
+      }));
+      setEditingAddressId(null);
+      setAddressEditorOpen(false);
+      setAddressPickerOpen(false);
+      setNotice(editingAddressId ? "Delivery address updated." : "Delivery address saved.");
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Could not save this address. Please try again.");
+    }
   };
 
-  const placeOrder = () => {
+  const placeOrder = async () => {
     if (data.quantities.egg > 0 && data.quantities.egg < MIN_EGG_QUANTITY) {
       setNotice("A minimum of 10 eggs is required when ordering eggs.");
       return;
@@ -958,36 +971,45 @@ export function SpencersCustomerApp() {
       setNotice("Choose a quantity for at least one product.");
       return;
     }
-    const lines = (Object.keys(data.quantities) as ProductKey[])
-      .filter((key) => data.quantities[key] > 0)
-      .map((key) => ({
-        product: key,
-        name: PRODUCT_NAMES[key],
-        quantity: data.quantities[key],
+    if (data.quantities.milk > 0 || data.quantities.curd > 0) {
+      setNotice("Milk and curd are not available for ordering yet.");
+      return;
+    }
+    setOrderBusy(true);
+    try {
+      const result = await customerApi<{ order: Record<string, unknown> }>("/api/native/orders", {
+        eggQuantity: data.quantities.egg,
+        waterCanQuantity: data.quantities.water,
+        milkQuantity: data.quantities.milk,
+        curdQuantity: data.quantities.curd,
+        emptyBottlesToReturn: !data.noEmptyBottles,
+        floorCount: 0,
+        address: {
+          label: activeAddress.label,
+          door: activeAddress.line1,
+          street: activeAddress.line2,
+          area: activeAddress.area,
+          landmark: activeAddress.landmark,
+          city: activeAddress.city,
+          pincode: activeAddress.pincode,
+        },
+      });
+      const placed = mapServerOrder(result.order, data.profile.name);
+      setData((current) => ({
+        ...current,
+        orders: [placed, ...current.orders.filter((order) => order.id !== placed.id)],
+        quantities: { egg: 0, water: 0, milk: 0, curd: 0 },
+        noEmptyBottles: false,
       }));
-    const order: CustomerOrder = {
-      id: newId("SE"),
-      createdAt: new Date().toISOString(),
-      status: "placed",
-      lines,
-      totalPaise: knownTotal,
-      deliveryOtp: String(Math.floor(100000 + Math.random() * 900000)),
-      address: activeAddress,
-      awaitingQuote: hasUnpriced,
-    };
-    setData((current) => ({
-      ...current,
-      orders: [order, ...current.orders],
-      quantities: { egg: 0, water: 0, milk: 0, curd: 0 },
-      noEmptyBottles: false,
-    }));
-    setOrderFilter("all");
-    setTab("activity");
-    setNotice(
-      hasUnpriced
-        ? "Mock order request placed. Milk / curd prices will be confirmed in production."
-        : "Mock order placed locally for visual preview.",
-    );
+      setOrderFilter("all");
+      setTab("activity");
+      setNotice(`Order ${placed.id} placed successfully. Track delivery updates here.`);
+      try { await refreshCustomerData({ name: data.profile.name, phone: data.profile.phone }); } catch { /* order was accepted; refresh on next visit */ }
+    } catch (error) {
+      setNotice(error instanceof Error ? error.message : "Could not place your order. Please try again.");
+    } finally {
+      setOrderBusy(false);
+    }
   };
 
   const submitComplaint = () => {
