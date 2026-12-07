@@ -305,6 +305,29 @@ export function CartBody() {
             </div>
           </Panel>
         ) : null}
+        {config.walletEnabled ? (
+          <label className="flex min-h-11 items-center gap-2 text-sm">
+            <input type="checkbox" checked={useWallet} onChange={(e) => setUseWallet(e.target.checked)} />
+            {t(bi("Use wallet", "பணப்பையைப் பயன்படுத்து"))} · {inr(wallet, shop.lang)}
+          </label>
+        ) : null}
+        <div className="flex gap-2">
+          <Field value={code} onChange={(e) => setCode(e.target.value)} placeholder="DAWN15" />
+          <Button variant="line" onClick={() => setCoupon(code)}>{t(bi("Apply", "பொருத்து"))}</Button>
+        </div>
+        <ul className="text-sm text-muted">
+          {coupons.filter((c) => c.active).map((c) => (
+            <li key={c.code}>{c.code} — {t(c.label)}</li>
+          ))}
+        </ul>
+        <Panel>
+          <Row k={t(bi("Eggs", "முட்டை"))} v={String(quote.eggs)} />
+          <Row k={t(bi("Subtotal", "கூட்டுத்தொகை"))} v={inr(quote.subtotal, shop.lang)} />
+          {quote.trade > 0 ? <Row k={t(bi("Trade price", "வணிக விலை"))} v={`−${inr(quote.trade, shop.lang)}`} /> : null}
+          {quote.couponOff > 0 ? <Row k={couponCode ?? ""} v={`−${inr(quote.couponOff, shop.lang)}`} /> : null}
+          {walletOff > 0 ? <Row k={t(bi("Wallet", "பணப்பை"))} v={`−${inr(walletOff, shop.lang)}`} /> : null}
+          <Row k={t(bi("Due", "செலுத்த"))} v={inr(due, shop.lang)} />
+        </Panel>
         <Panel>
           <p className="font-medium">{t(bi("Payment at delivery", "விநியோகத்தின் போது பணம்"))}</p>
           <p className="mt-1 text-sm text-muted">
