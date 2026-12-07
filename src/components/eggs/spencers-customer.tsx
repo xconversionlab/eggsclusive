@@ -18,7 +18,6 @@ import {
   Pencil,
   Plus,
   RefreshCw,
-  RotateCcw,
   ShieldCheck,
   Soup,
   Trash2,
@@ -48,6 +47,7 @@ type Address = {
   recipient: string;
   line1: string;
   line2: string;
+  area: string;
   city: string;
   pincode: string;
   landmark: string;
@@ -84,9 +84,7 @@ type AppData = {
   partnerRequests: { name: string; phone: string; area: string; note: string }[];
 };
 
-const STORAGE_KEY = "spencers-enterprises-customer-preview-v2";
 const MIN_EGG_QUANTITY = 10;
-const DEMO_OTP_CODE = "123456";
 
 const PRICE = { egg: 700, water: 3000, bottle: 15000 };
 
@@ -247,6 +245,91 @@ function createMockPreviewData(): AppData {
     ],
     complaints: [],
     partnerRequests: [],
+  };
+}
+
+
+type ApiErrorBody = { ok?: boolean; error?: string };
+
+async function customerApi<T>(path: string, body?: unknown): Promise<T> {
+  const response = await fetch(path, {
+    method: body === undefined ? "GET" : "POST",
+    cache: "no-store",
+    credentials: "same-origin",
+    headers: body === undefined ? { Accept: "application/json" } : {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const payload = await response.json().catch(() => ({})) as T & ApiErrorBody;
+  if (!response.ok || payload.ok === false) {
+    throw new Error(payload.error || "The request could not be completed. Please try again.");
+  }
+  return payload;
+}
+
+function mapServerAddress(row: Record<string, unknown>, recipient: string): Address {
+  const label = String(row.label ?? "Home");
+  return {
+    id: String(row.id ?? ""),
+    label,
+    type: inferAddressType(label),
+    recipient,
+    line1: String(row.door ?? ""),
+    line2: String(row.street ?? ""),
+    area: String(row.area ?? ""),
+    city: String(row.city ?? ""),
+    pincode: String(row.pincode ?? ""),
+    landmark: String(row.landmark ?? ""),
+  };
+}
+
+function mapServerOrder(row: Record<string, unknown>, recipient: string): CustomerOrder {
+  const quantity = Number(row.eggQuantity ?? row.quantity ?? 0);
+  const water = Number(row.waterCanQuantity ?? 0);
+  const milk = Number(row.milkQuantity ?? 0);
+  const curd = Number(row.curdQuantity ?? 0);
+  const addressText = String(row.deliveryAddress ?? "");
+  const addressParts = addressText.split(",").map((part) => part.trim()).filter(Boolean);
+  const pincode = /^\\d{6}$/.test(addressParts.at(-1) ?? "") ? addressParts.pop()! : "";
+  const city = addressParts.length ? addressParts.pop()! : "";
+  const createdAtValue = row.createdAt;
+  const createdAt = typeof createdAtValue === "number"
+    ? new Date(createdAtValue).toISOString()
+    : new Date(String(createdAtValue ?? Date.now())).toISOString();
+  const lines: OrderLine[] = [];
+  if (quantity > 0) lines.push({ product: "egg", name: PRODUCT_NAMES.egg, quantity });
+  if (water > 0) lines.push({ product: "water", name: PRODUCT_NAMES.water, quantity: water });
+  if (milk > 0) lines.push({ product: "milk", name: PRODUCT_NAMES.milk, quantity: milk });
+  if (curd > 0) lines.push({ product: "curd", name: PRODUCT_NAMES.curd, quantity: curd });
+  const rawStatus = String(row.status ?? "placed");
+  const status = (["placed", "accepted", "preparing", "out_for_delivery", "delivered", "rejected", "cancelled"].includes(rawStatus)
+    ? rawStatus
+    : "placed") as OrderStatus;
+  return {
+    id: String(row.id ?? ""),
+    createdAt,
+    status,
+    lines,
+    totalPaise: Number(row.totalPaise ?? 0),
+    deliveryOtp: String(row.deliveryOtp ?? ""),
+    address: {
+      id: "order-address-" + String(row.id ?? ""),
+      label: String(row.addressLabel ?? "Delivery"),
+      recipient,
+      line1: addressParts.join(", "),
+      line2: "",
+      area: "",
+      city,
+      pincode,
+      landmark: "",
+    },
+    awaitingQuote: (milk > 0 && Number(row.milkUnitPricePaise ?? 0) === 0) ||
+      (curd > 0 && Number(row.curdUnitPricePaise ?? 0) === 0),
+    partnerName: String(row.partnerName ?? ""),
+    partnerPhone: String(row.partnerPhone ?? ""),
+    refundPaise: row.refundApplied ? Number(row.totalPaise ?? 0) : 0,
   };
 }
 
@@ -656,6 +739,7 @@ export function SpencersCustomerApp() {
     recipient: "",
     line1: "",
     line2: "",
+    area: "",
     city: "Chennai",
     pincode: "",
     landmark: "",
@@ -865,6 +949,7 @@ export function SpencersCustomerApp() {
       recipient: data.profile.name,
       line1: "",
       line2: "",
+      area: "",
       city: "Chennai",
       pincode: "",
       landmark: "",
@@ -881,6 +966,7 @@ export function SpencersCustomerApp() {
       recipient: address.recipient,
       line1: address.line1,
       line2: address.line2,
+      area: address.area,
       city: address.city,
       pincode: address.pincode,
       landmark: address.landmark,
