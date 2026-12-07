@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import {
   ArrowRight,
   Briefcase,
@@ -659,7 +659,7 @@ export function SpencersCustomerApp() {
   const [addressEditorOpen, setAddressEditorOpen] = useState(false);
   const [complaintText, setComplaintText] = useState("");
 
-  const refreshCustomerData = async (customer: { name: string; phone: string }) => {
+  const refreshCustomerData = useCallback(async (customer: { name: string; phone: string }) => {
     const [orderResult, addressResult, walletResult] = await Promise.all([
       customerApi<{ orders: Record<string, unknown>[] }>("/api/native/orders"),
       customerApi<{ addresses: Record<string, unknown>[] }>("/api/native/addresses"),
@@ -687,7 +687,7 @@ export function SpencersCustomerApp() {
     }));
     setNameInput(customer.name);
     setPhoneInput(phoneDigits);
-  };
+  }, []);
 
   const persistAddresses = async (addresses: Address[], defaultId: string | null) => {
     await customerApi<{ saved: number }>("/api/native/addresses", {
@@ -746,7 +746,7 @@ export function SpencersCustomerApp() {
     };
     void bootstrap();
     return () => { active = false; };
-  }, []);
+  }, [refreshCustomerData]);
 
   useEffect(() => {
     if (!hydrated || data.quantities.egg === 0 || data.quantities.egg >= MIN_EGG_QUANTITY) return;
