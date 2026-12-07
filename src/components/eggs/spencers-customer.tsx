@@ -777,7 +777,6 @@ export function SpencersCustomerApp() {
     data.quantities.egg * PRICE.egg +
     data.quantities.water * PRICE.water +
     waterDeposit;
-  const hasUnpriced = data.quantities.milk > 0 || data.quantities.curd > 0;
   const selectedCount = Object.values(data.quantities).reduce(
     (sum, n) => sum + n,
     0,
@@ -1561,34 +1560,15 @@ export function SpencersCustomerApp() {
                       value={waterDeposit}
                     />
                   ) : null}
-                  {data.quantities.milk > 0 ? (
-                    <PriceRow
-                      label="Milk"
-                      detail={`${data.quantities.milk} ${data.quantities.milk === 1 ? "unit" : "units"} · price to be confirmed`}
-                      value={0}
-                    />
-                  ) : null}
-                  {data.quantities.curd > 0 ? (
-                    <PriceRow
-                      label="Curd"
-                      detail={`${data.quantities.curd} ${data.quantities.curd === 1 ? "unit" : "units"} · price to be confirmed`}
-                      value={0}
-                    />
-                  ) : null}
                   {selectedCount === 0 ? (
                     <p className="rounded-xl bg-customer/70 px-3.5 py-4 text-center text-xs leading-relaxed text-customer-muted">
-                      Select eggs, water cans, milk, or curd to see your itemized
-                      total here.
+                      Choose eggs or water cans to see your itemized total here.
                     </p>
                   ) : null}
                   <div className="border-t border-customer-line pt-3.5">
                     <PriceRow
                       label="Total"
-                      detail={
-                        hasUnpriced
-                          ? "Excludes items awaiting price confirmation"
-                          : "Order total"
-                      }
+                      detail="Order total"
                       value={knownTotal}
                     />
                   </div>
