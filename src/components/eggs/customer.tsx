@@ -5,7 +5,7 @@ import { ACCOUNT_LABEL, bi, EXCEPTION_LABEL, inr, ISSUE_KIND, PAY_LABEL, STATUS_
 import { packLabel, quoteCart } from "@/lib/eggs/pricing";
 import { rankVendors, seatsLeft } from "@/lib/eggs/routing";
 import { useEggs } from "@/lib/eggs/store";
-import type { AccountType, PayMethod } from "@/lib/eggs/types";
+import type { AccountType } from "@/lib/eggs/types";
 import { CityDots, priceOf, ProductCard, StreetLine, useShop } from "./catalog";
 import { Gate } from "./frame";
 import { Button, Chip, Field, Panel, TextArea } from "./ui";
@@ -210,10 +210,8 @@ export function CartBody() {
   const assignments = useEggs((s) => s.assignments);
   const [datePick, setDatePick] = useState<"today" | "tomorrow">("today");
   const [slotId, setSlotId] = useState("late");
-  const [method, setMethod] = useState<PayMethod>("upi");
   const [useWallet, setUseWallet] = useState(false);
   const [code, setCode] = useState("");
-  const [upiOpen, setUpiOpen] = useState(false);
   const date = datePick === "today" ? shop.clock.isoDate : addDays(shop.clock.isoDate, 1);
   const eggsInBasket = cart.reduce((sum, line) => sum + line.pack * line.qtyPacks, 0);
   const meetsEggMinimum = eggsInBasket >= 10;
@@ -307,52 +305,20 @@ export function CartBody() {
             </div>
           </Panel>
         ) : null}
-        <div className="flex gap-2">
-          {config.upiEnabled ? <Chip active={method === "upi"} onClick={() => setMethod("upi")}>{t(PAY_LABEL.upi)}</Chip> : null}
-          {config.codEnabled ? <Chip active={method === "cod"} onClick={() => setMethod("cod")}>{t(PAY_LABEL.cod)}</Chip> : null}
-        </div>
-        {config.walletEnabled ? (
-          <label className="flex min-h-11 items-center gap-2 text-sm">
-            <input type="checkbox" checked={useWallet} onChange={(e) => setUseWallet(e.target.checked)} />
-            {t(bi("Use wallet", "பணப்பையைப் பயன்படுத்து"))} · {inr(wallet, shop.lang)}
-          </label>
-        ) : null}
-        <div className="flex gap-2">
-          <Field value={code} onChange={(e) => setCode(e.target.value)} placeholder="DAWN15" />
-          <Button variant="line" onClick={() => setCoupon(code)}>{t(bi("Apply", "பொருத்து"))}</Button>
-        </div>
-        <ul className="text-sm text-muted">
-          {coupons.filter((c) => c.active).map((c) => (
-            <li key={c.code}>{c.code} — {t(c.label)}</li>
-          ))}
-        </ul>
         <Panel>
-          <Row k={t(bi("Eggs", "முட்டை"))} v={String(quote.eggs)} />
-          <Row k={t(bi("Subtotal", "கூட்டுத்தொகை"))} v={inr(quote.subtotal, shop.lang)} />
-          {quote.trade > 0 ? <Row k={t(bi("Trade price", "வணிக விலை"))} v={`−${inr(quote.trade, shop.lang)}`} /> : null}
-          {quote.couponOff > 0 ? <Row k={couponCode ?? ""} v={`−${inr(quote.couponOff, shop.lang)}`} /> : null}
-          {walletOff > 0 ? <Row k={t(bi("Wallet", "பணப்பை"))} v={`−${inr(walletOff, shop.lang)}`} /> : null}
-          <Row k={t(bi("Due", "செலுத்த"))} v={inr(due, shop.lang)} />
+          <p className="font-medium">{t(bi("Payment at delivery", "விநியோகத்தின் போது பணம்"))}</p>
+          <p className="mt-1 text-sm text-muted">
+            {t(bi("Cash on delivery is available. Wallet credit is applied automatically when selected.", "பொருள் கிடைக்கும் போது பணம் செலுத்தலாம். தேர்வு செய்தால் பணப்பைத் தொகை பயன்படுத்தப்படும்."))}
+          </p>
         </Panel>
-        {method === "upi" && due > 0 ? (
-          upiOpen ? (
-            <Panel>
-              <p className="text-sm text-muted">{t(bi("UPI ID", "UPI எண்"))}</p>
-              <p className="font-medium">eggsclusive@okaxis</p>
-              <p className="mt-2 text-sm">{t(bi("This preview confirms the payment. It does not charge a bank.", "இந்த முன்னோட்டம் பணத்தை உறுதி செய்கிறது. வங்கியில் பிடிக்காது."))}</p>
-              <Button className="mt-3" data-testid="place-order" disabled={!mine?.eligible || cart.length === 0 || !meetsEggMinimum} onClick={() => place({ slotId, date, method: "upi", useWallet })}>
-                {t(bi("I have paid", "செலுத்திவிட்டேன்"))} · {inr(due, shop.lang)}
-              </Button>
-            </Panel>
-          ) : (
-            <Button disabled={!mine?.eligible || cart.length === 0 || !meetsEggMinimum} onClick={() => setUpiOpen(true)}>
-              {t(bi("Pay by UPI", "UPI செலுத்து"))}
-            </Button>
-          )
-        ) : (
-          <Button data-testid="place-order" disabled={!mine?.eligible || cart.length === 0 || !meetsEggMinimum} onClick={() => place({ slotId, date, method: due === 0 ? "wallet" : method, useWallet })}>
+        {due === 0 || config.codEnabled ? (
+          <Button data-testid="place-order" disabled={!mine?.eligible || cart.length === 0 || !meetsEggMinimum} onClick={() => place({ slotId, date, method: due === 0 ? "wallet" : "cod", useWallet })}>
             {t(bi("Place order", "ஆர்டர் செய்"))}
           </Button>
+        ) : (
+          <Panel>
+            <p className="text-sm text-muted">{t(bi("Checkout is unavailable until a payment method is configured.", "பணம் செலுத்தும் முறை அமைக்கப்படும் வரை செக்அவுட் கிடைக்காது."))}</p>
+          </Panel>
         )}
       </div>
     </Gate>
