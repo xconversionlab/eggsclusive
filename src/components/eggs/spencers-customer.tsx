@@ -734,7 +734,7 @@ export function SpencersCustomerApp() {
         const session = await customerApi<{
           authenticated: boolean;
           customer?: { name: string; phone: string };
-        }>("/api/customer-auth");
+        }>("/api/customer-auth/session");
         if (active && session.authenticated && session.customer) {
           await refreshCustomerData(session.customer);
         }
@@ -832,7 +832,7 @@ export function SpencersCustomerApp() {
     setLoginError("");
     setAuthBusy(true);
     try {
-      const result = await customerApi<{ resendAfterSeconds?: number }>("/api/customer-auth", {
+      const result = await customerApi<{ resendAfterSeconds?: number }>("/api/customer-auth/request-otp", {
         action: "request-otp",
         phone: digits,
       });
@@ -859,7 +859,7 @@ export function SpencersCustomerApp() {
     setLoginError("");
     setAuthBusy(true);
     try {
-      const result = await customerApi<{ customer: { id: string; name: string; phone: string } }>("/api/customer-auth", {
+      const result = await customerApi<{ customer: { id: string; name: string; phone: string } }>("/api/customer-auth/verify-otp", {
         action: "verify-otp",
         phone: phoneInput,
         code,
@@ -878,7 +878,7 @@ export function SpencersCustomerApp() {
 
   const logout = async () => {
     try {
-      await customerApi<{ ok: boolean }>("/api/customer-auth", { action: "logout" });
+      await customerApi<{ ok: boolean }>("/api/customer-auth/logout", {});
     } catch {
       // Clear the local view even when the server session has already expired.
     }
