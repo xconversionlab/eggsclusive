@@ -1405,13 +1405,7 @@ export function SpencersCustomerApp() {
                         <button
                           key={addr.id}
                           type="button"
-                          onClick={() => {
-                            setData((s) => ({
-                              ...s,
-                              activeAddressId: addr.id,
-                            }));
-                            setAddressPickerOpen(false);
-                          }}
+                          onClick={() => { void selectActiveAddress(addr.id); }}
                           className={
                             "flex min-h-12 w-full items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-colors " +
                             (selected
@@ -1645,10 +1639,10 @@ export function SpencersCustomerApp() {
                 <button
                   type="button"
                   onClick={placeOrder}
-                  disabled={selectedCount === 0}
+                  disabled={selectedCount === 0 || orderBusy || (data.quantities.egg > 0 && data.quantities.egg < MIN_EGG_QUANTITY) || !activeAddress}
                   className="press mt-5 flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-brand px-4 text-sm font-semibold text-white transition hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-40"
                 >
-                  {hasUnpriced ? "Submit order request" : "Place mock order"}
+                  {orderBusy ? "Placing order…" : "Place order"}
                   <ArrowRight size={17} />
                 </button>
 
@@ -1679,7 +1673,7 @@ export function SpencersCustomerApp() {
                   Order Status
                 </h2>
                 <p className="mt-1 text-sm text-customer-muted">
-                  Track your mock orders, delivery partners, and OTPs
+                  Track your orders, delivery partner and delivery OTP.
                 </p>
               </div>
               <div className="inline-flex rounded-xl border border-customer-line bg-white p-1">
@@ -1862,8 +1856,7 @@ export function SpencersCustomerApp() {
                   ) : null}
 
                   <p className="mt-3 text-xs text-customer-muted">
-                    Deliver to: {order.address.label} · {order.address.line1},{" "}
-                    {order.address.city} – {order.address.pincode}
+                    Deliver to: {order.address.label} · {order.address.line1}, {order.address.line2}, {order.address.area}, {order.address.city} – {order.address.pincode}
                   </p>
                 </article>
               );
@@ -1878,7 +1871,7 @@ export function SpencersCustomerApp() {
                 Wallet
               </h2>
               <p className="mt-1 text-sm text-customer-muted">
-                Refunds from cancelled orders appear here (local preview data).
+                Refunds from eligible cancelled orders appear here.
               </p>
             </div>
 
@@ -1965,7 +1958,7 @@ export function SpencersCustomerApp() {
               </div>
               <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
                 <Check size={15} />
-                Mobile verified (preview mode)
+                Mobile number verified
               </p>
             </div>
 
@@ -2007,9 +2000,7 @@ export function SpencersCustomerApp() {
                     >
                       <button
                         type="button"
-                        onClick={() =>
-                          setData((s) => ({ ...s, activeAddressId: address.id }))
-                        }
+                        onClick={() => { void selectActiveAddress(address.id); }}
                         className="flex w-full items-start gap-3 text-left"
                       >
                         <div
@@ -2037,9 +2028,7 @@ export function SpencersCustomerApp() {
                             {address.recipient}
                           </p>
                           <p className="mt-0.5 text-xs leading-relaxed text-customer-muted">
-                            {address.line1}
-                            {address.line2 ? `, ${address.line2}` : ""},{" "}
-                            {address.city} – {address.pincode}
+                            {address.line1}, {address.line2}, {address.area}, {address.city} – {address.pincode}
                           </p>
                           {address.landmark ? (
                             <p className="mt-0.5 text-[11px] text-customer-muted">
@@ -2061,21 +2050,7 @@ export function SpencersCustomerApp() {
                         {data.addresses.length > 1 ? (
                           <button
                             type="button"
-                            onClick={() =>
-                              setData((s) => {
-                                const remaining = s.addresses.filter(
-                                  (a) => a.id !== address.id,
-                                );
-                                return {
-                                  ...s,
-                                  addresses: remaining,
-                                  activeAddressId:
-                                    s.activeAddressId === address.id
-                                      ? (remaining[0]?.id ?? null)
-                                      : s.activeAddressId,
-                                };
-                              })
-                            }
+                            onClick={() => { void removeAddress(address.id); }}
                             className="inline-flex min-h-8 items-center gap-1 text-xs font-medium text-red-700 hover:underline"
                           >
                             <Trash2 size={12} />
@@ -2119,8 +2094,7 @@ export function SpencersCustomerApp() {
                 Complaint &amp; Support
               </h3>
               <p className="mt-1 text-xs text-customer-muted">
-                Describe an issue with an order or delivery. Tickets are stored
-                locally in this preview.
+                Describe an issue with an order or delivery. Your request is sent securely to the support team.
               </p>
               <textarea
                 value={complaintText}
@@ -2135,7 +2109,7 @@ export function SpencersCustomerApp() {
                 className="press mt-3 flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-brand px-4 text-sm font-semibold text-white transition hover:bg-brand-dark sm:w-auto sm:px-6"
               >
                 <MessageCircle size={16} />
-                Submit local ticket
+                Submit support request
               </button>
               {data.complaints.map((item) => (
                 <div
