@@ -23,7 +23,7 @@ function Splash() {
     <main className="grid min-h-screen place-items-center bg-paper px-6 text-ink">
       <div className="max-w-md">
         <p className="text-sm text-muted">Chennai</p>
-        <h1 className="mt-2 font-display text-5xl tracking-tight">Eggsclusive</h1>
+        <h1 className="mt-2 font-display text-5xl tracking-tight">Spencer's Enterprises</h1>
         <p className="mt-3 text-base text-muted">Street delivery. Not a pin-code guess.</p>
       </div>
     </main>
