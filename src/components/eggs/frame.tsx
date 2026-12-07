@@ -63,7 +63,7 @@ function TopBar() {
   }, []);
   const unread = notices.filter((n) => !n.read).length;
   const cartCount = useEggs((s) => s.cart.reduce((sum, line) => sum + line.qtyPacks, 0));
-  const surface = path.startsWith("/admin") ? "/admin" : path.startsWith("/vendor") ? "/vendor" : "/";
+  const surface = path.startsWith("/superadmin") ? "/superadmin" : "/";
   const t = (text: { en: string; ta: string }) => tx(lang, text);
   return (
     <header className="sticky top-0 z-30 border-b border-line bg-paper">
@@ -92,10 +92,9 @@ function TopBar() {
           </button>
         </div>
         <div className="flex items-center gap-2">
-          <div className="grid flex-1 grid-cols-3 gap-1 rounded-card border border-line bg-shell p-1 md:flex-none">
+          <div className="grid flex-1 grid-cols-2 gap-1 rounded-card border border-line bg-shell p-1 md:flex-none">
             <Surface to="/" active={surface === "/"} label={t(bi("Customer", "வாடிக்கையாளர்"))} />
-            <Surface to="/vendor" active={surface === "/vendor"} label={t(bi("Vendor", "கடை"))} />
-            <Surface to="/admin" active={surface === "/admin"} label={t(bi("Command", "நிர்வாகம்"))} />
+            <Surface to="/superadmin" active={surface === "/superadmin"} label={t(bi("Operations", "நிர்வாகம்"))} />
           </div>
           <button
             className="press min-h-11 rounded-control border border-line bg-shell px-3 text-sm"
@@ -154,11 +153,12 @@ function Shell({ children }: { children: ReactNode }) {
   const onboarded = useEggs((s) => s.profile.phoneVerified && !!s.address?.confirmed && !s.editingStreet);
   const lang = useEggs((s) => s.lang);
   const t = (text: { en: string; ta: string }) => tx(lang, text);
-  const customer = !path.startsWith("/vendor") && !path.startsWith("/admin");
+  const staff = path.startsWith("/superadmin");
+  const customer = !path.startsWith("/vendor") && !path.startsWith("/admin") && !staff;
   const vendor = path.startsWith("/vendor");
   const admin = path.startsWith("/admin");
   return (
-    <div className={cn("mx-auto w-full px-4 pt-4", admin ? "max-w-6xl" : "max-w-3xl", customer && onboarded ? "pb-28 md:pb-10" : "pb-10")}>
+    <div className={cn("mx-auto w-full px-4 pt-4", admin || staff ? "max-w-6xl" : "max-w-3xl", customer && onboarded ? "pb-28 md:pb-10" : "pb-10")}>
       {vendor ? <VendorNav t={t} /> : null}
       {admin ? <AdminNav t={t} /> : null}
       {customer && onboarded ? (
