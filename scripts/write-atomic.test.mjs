@@ -20,7 +20,7 @@ const SCRIPT = join(TEMPLATE_ROOT, "scripts/write-atomic.mjs");
 function makeWorkspace() {
   const root = mkdtempSync(join(tmpdir(), "write-atomic-"));
   mkdirSync(join(root, "public"), { recursive: true });
-  mkdirSync(join(root, ".grok"), { recursive: true });
+  mkdirSync(join(root, ".app-state"), { recursive: true });
   return root;
 }
 
@@ -116,7 +116,7 @@ test("a staged file on another filesystem is refused, not copied", () => {
   };
 
   assert.throws(() => handOver(staged, target, { rename: crossDevice }), {
-    message: /stage under \/workspace\/\.grok\//,
+    message: /stage under \/workspace\/\.app-state\//,
   });
   // Copying would have had to stage its own temp inside public/, which is the
   // one place stagingError refuses.
