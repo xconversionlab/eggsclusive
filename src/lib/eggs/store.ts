@@ -112,7 +112,7 @@ function session(): Session {
     support: [
       {
         from: "desk",
-        text: "Eggsclusive desk · Chennai. Write in English or Tamil. Broken eggs are handled from the order, not here.",
+        text: "Spencer's Enterprises desk · Chennai. Write in English or Tamil. Broken eggs are handled from the order, not here.",
         at: new Date().toISOString(),
       },
     ],
