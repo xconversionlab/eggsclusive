@@ -754,33 +754,55 @@ export function SpencersCustomerApp() {
     note: "",
   });
 
+  const refreshCustomerData = async (customer: { name: string; phone: string }) => {
+    const [orderResult, addressResult, walletResult] = await Promise.all([
+      customerApi<{ orders: Record<string, unknown>[] }>("/api/native/orders"),
+      customerApi<{ addresses: Record<string, unknown>[] }>("/api/native/addresses"),
+      customerApi<{ balancePaise: number; transactions: Record<string, unknown>[] }>("/api/native/wallet"),
+    ]);
+    const phoneDigits = customer.phone.replace(/\\D/g, "").slice(-10);
+    const addresses = addressResult.addresses.map((item) => mapServerAddress(item, customer.name));
+    const defaultAddress = addressResult.addresses.find((item) => item.is_default === true);
+    const activeAddressId = defaultAddress
+      ? String(defaultAddress.id ?? "")
+      : addresses[0]?.id ?? null;
+    const orders = orderResult.orders.map((item) => mapServerOrder(item, customer.name));
+    const walletNotes = walletResult.transactions.map((item) => {
+      const date = new Date(Number(item.createdAt ?? Date.now())).toLocaleDateString("en-IN");
+      return `${String(item.description ?? "Wallet transaction")} · ${money(Number(item.amountPaise ?? 0))} · ${date}`;
+    });
+    setData((current) => ({
+      ...current,
+      profile: { name: customer.name, phone: phoneDigits, verified: true },
+      addresses,
+      activeAddressId,
+      orders,
+      walletPaise: Number(walletResult.balancePaise ?? 0),
+      walletNotes,
+    }));
+    setNameInput(customer.name);
+    setPhoneInput(phoneDigits);
+  };
+
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const saved = JSON.parse(raw) as Partial<AppData>;
-        const seeded = createMockPreviewData();
-        setData({
-          ...seeded,
-          ...saved,
-          profile: { ...seeded.profile, ...saved.profile },
-          quantities: { ...seeded.quantities, ...saved.quantities },
-        });
-        setNameInput(saved.profile?.name ?? seeded.profile.name);
-        setPhoneInput(saved.profile?.phone ?? seeded.profile.phone);
-      } else {
-        const seeded = createMockPreviewData();
-        setData(seeded);
-        setNameInput(seeded.profile.name);
-        setPhoneInput(seeded.profile.phone);
+    let active = true;
+    const bootstrap = async () => {
+      try {
+        const session = await customerApi<{
+          authenticated: boolean;
+          customer?: { name: string; phone: string };
+        }>("/api/customer-auth");
+        if (active && session.authenticated && session.customer) {
+          await refreshCustomerData(session.customer);
+        }
+      } catch {
+        if (active) setData(EMPTY);
+      } finally {
+        if (active) setHydrated(true);
       }
-    } catch {
-      const seeded = createMockPreviewData();
-      setData(seeded);
-      setNameInput(seeded.profile.name);
-      setPhoneInput(seeded.profile.phone);
-    }
-    setHydrated(true);
+    };
+    void bootstrap();
+    return () => { active = false; };
   }, []);
 
   useEffect(() => {
@@ -790,16 +812,6 @@ export function SpencersCustomerApp() {
       quantities: { ...current.quantities, egg: MIN_EGG_QUANTITY },
     }));
   }, [data.quantities.egg, hydrated]);
-
-  useEffect(() => {
-    if (hydrated) {
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-      } catch {
-        // Ignore storage quota errors in restricted preview environments.
-      }
-    }
-  }, [data, hydrated]);
 
   useEffect(() => {
     if (resendIn <= 0) return;
@@ -863,10 +875,9 @@ export function SpencersCustomerApp() {
     }));
   };
 
-  // Locally simulated OTP request (no SMS or backend calls in visual preview)
-  const sendOtp = () => {
-    const digits = phoneInput.replace(/\D/g, "");
-    if (digits.length !== 10) {
+  const sendOtp = async () => {
+    const digits = phoneInput.replace(/\\D/g, "").slice(-10);
+    if (!/^[6-9]\\d{9}$/.test(digits)) {
       setLoginError("Enter a valid 10-digit Indian mobile number.");
       return;
     }
@@ -877,25 +888,25 @@ export function SpencersCustomerApp() {
     setPhoneInput(digits);
     setLoginError("");
     setAuthBusy(true);
-    window.setTimeout(() => {
+    try {
+      const result = await customerApi<{ resendAfterSeconds?: number }>("/api/customer-auth", {
+        action: "request-otp",
+        phone: digits,
+      });
       setOtpInput("");
       setOtpSent(true);
-      setResendIn(30);
+      setResendIn(Number(result.resendAfterSeconds ?? 60));
+    } catch (error) {
+      setLoginError(error instanceof Error ? error.message : "Could not send the OTP. Please try again.");
+    } finally {
       setAuthBusy(false);
-    }, 200);
+    }
   };
 
-  // Locally simulated OTP verification
-  const verifyOtp = (overrideCode?: string) => {
-    const code = (overrideCode ?? otpInput).trim();
-    if (code.length !== 6) {
-      setLoginError("Enter the 6-digit demo OTP (use 123456).");
-      return;
-    }
-    if (code !== DEMO_OTP_CODE) {
-      setLoginError(
-        `Preview mode accepts demo OTP ${DEMO_OTP_CODE} without sending an SMS.`,
-      );
+  const verifyOtp = async () => {
+    const code = otpInput.trim();
+    if (!/^\\d{6}$/.test(code)) {
+      setLoginError("Enter the 6-digit OTP sent to your mobile.");
       return;
     }
     if (nameInput.trim().length < 2) {
@@ -904,41 +915,36 @@ export function SpencersCustomerApp() {
     }
     setLoginError("");
     setAuthBusy(true);
-    window.setTimeout(() => {
-      setData((current) => ({
-        ...current,
-        profile: {
-          name: nameInput.trim(),
-          phone: phoneInput.replace(/\D/g, ""),
-          verified: true,
-        },
-      }));
+    try {
+      const result = await customerApi<{ customer: { id: string; name: string; phone: string } }>("/api/customer-auth", {
+        action: "verify-otp",
+        phone: phoneInput,
+        code,
+        name: nameInput.trim(),
+      });
+      await refreshCustomerData(result.customer);
       setOtpSent(false);
       setOtpInput("");
+      setTab("home");
+    } catch (error) {
+      setLoginError(error instanceof Error ? error.message : "Verification failed. Please try again.");
+    } finally {
       setAuthBusy(false);
-    }, 200);
+    }
   };
 
-  const logout = () => {
-    setData((current) => ({
-      ...current,
-      profile: { ...current.profile, verified: false },
-    }));
+  const logout = async () => {
+    try {
+      await customerApi<{ ok: boolean }>("/api/customer-auth", { action: "logout" });
+    } catch {
+      // Clear the local view even when the server session has already expired.
+    }
+    setData(EMPTY);
     setOtpSent(false);
     setOtpInput("");
     setResendIn(0);
     setLoginError("");
     setTab("home");
-  };
-
-  const resetPreviewData = () => {
-    const seeded = createMockPreviewData();
-    setData(seeded);
-    setNameInput(seeded.profile.name);
-    setPhoneInput(seeded.profile.phone);
-    setAddressEditorOpen(false);
-    setEditingAddressId(null);
-    setNotice("Mock preview data restored to initial sample state.");
   };
 
   const openNewAddressForm = () => {
