@@ -1329,8 +1329,7 @@ export function SpencersCustomerApp() {
                       Deliver your Home Needs
                     </h1>
                     <p className="mt-2 text-sm leading-relaxed text-sky-100">
-                      Fresh eggs, 20L drinking water cans, milk and curd — simple
-                      everyday ordering to your doorstep.
+                      Fresh eggs and 20L drinking water cans, delivered to your doorstep.
                     </p>
                   </div>
                   <div className="hidden sm:block">
@@ -1354,7 +1353,7 @@ export function SpencersCustomerApp() {
                       <p className="text-xs font-medium text-customer-muted">
                         Delivering to ·{" "}
                         <span className="font-semibold text-brand-dark">
-                          {activeAddress.label}
+                          {activeAddress?.label ?? "Add delivery address"}
                         </span>
                       </p>
                       <p className="truncate text-sm font-medium text-customer-ink">
@@ -1605,19 +1604,14 @@ export function SpencersCustomerApp() {
                   <ArrowRight size={17} />
                 </button>
 
-                {hasUnpriced ? (
-                  <p className="mt-2.5 text-center text-xs leading-relaxed text-customer-muted">
-                    Milk / curd prices will be confirmed by the Spencer's team
-                    before payment.
-                  </p>
-                ) : null}
+
 
                 <p className="mt-4 border-t border-customer-line pt-3 text-center text-xs leading-relaxed text-customer-muted">
                   Direct street delivery to{" "}
                   <strong className="font-medium text-customer-ink">
-                    {activeAddress.label}
+                    {activeAddress?.label ?? "Add delivery address"}
                   </strong>{" "}
-                  — no slot or payment-mode step needed.
+                  — cash on delivery.
                 </p>
               </section>
             </aside>
