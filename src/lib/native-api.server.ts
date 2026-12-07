@@ -55,9 +55,39 @@ export async function verifyPhoneOtp(phoneInput: unknown, codeInput: unknown, na
 
 export type NativeCustomer = { id: string; name: string; phone: string };
 
+function readCustomerCookie(request: Request): string | null {
+  const cookie = request.headers.get("cookie") ?? "";
+  for (const part of cookie.split(";")) {
+    const value = part.trim();
+    const separator = value.indexOf("=");
+    if (separator < 0 || value.slice(0, separator) !== "spencers_customer_session") continue;
+    try {
+      const token = decodeURIComponent(value.slice(separator + 1));
+      return /^[A-Za-z0-9_-]{30,}$/.test(token) ? token : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
 export async function authenticateNativeRequest(request: Request): Promise<NativeCustomer | null> {
-  const match = /^Bearer\s+([A-Za-z0-9_-]{30,})$/i.exec(request.headers.get("authorization") ?? "");
-  if (!match) return null;
+  const bearer = /^Bearer\s+([A-Za-z0-9_-]{30,})$/i.exec(request.headers.get("authorization") ?? "");
+  const token = bearer?.[1] ?? readCustomerCookie(request);
+  if (!token) return null;
+
+  // Cookie-authenticated browser mutations must be same-origin. Native clients
+  // continue to use their bearer session and do not depend on browser cookies.
+  if (!bearer && !["GET", "HEAD", "OPTIONS"].includes(request.method.toUpperCase())) {
+    const origin = request.headers.get("origin");
+    try {
+      if (!origin || new URL(origin).origin !== new URL(request.url).origin) return null;
+    } catch {
+      return null;
+    }
+  }
+
+  const digest = tokenDigest(token);
   const sql = await getSql();
   const rows = await sql.query<NativeCustomer>(
     `select c.id, c.name, c.phone
@@ -65,10 +95,10 @@ export async function authenticateNativeRequest(request: Request): Promise<Nativ
        join native_customers c on c.id = s.customer_id
       where s.token_hash = $1 and s.revoked_at is null and s.expires_at > now()
       limit 1`,
-    [tokenDigest(match[1])],
+    [digest],
   );
   if (!rows[0]) return null;
-  await sql.query("update native_customer_sessions set last_seen_at = now() where token_hash = $1", [tokenDigest(match[1])]);
+  await sql.query("update native_customer_sessions set last_seen_at = now() where token_hash = $1", [digest]);
   return rows[0];
 }
 
