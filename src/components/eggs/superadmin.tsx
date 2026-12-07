@@ -313,7 +313,7 @@ export function SuperAdminApp() {
             </form>
             <p className="mt-5 flex items-center gap-2 text-[11px] text-slate-500"><KeyRound size={13} /> Access is verified by the server on every request.</p>
           </div>
-          <p className="mt-5 text-center text-[10px] text-slate-600">Eggsclusive · Private platform administration</p>
+          <p className="mt-5 text-center text-[10px] text-slate-600">Spencer's Enterprises · Private platform administration</p>
         </div>
       </main>
     );
@@ -526,7 +526,7 @@ export function SuperAdminApp() {
             </Panel>
           </>
         ) : null}
-        <footer className="flex flex-wrap items-center justify-between gap-2 pt-3 text-[10px] text-slate-400"><span>Eggsclusive Super Admin · Protected server API</span><span>Showing up to 300 recent orders</span></footer>
+        <footer className="flex flex-wrap items-center justify-between gap-2 pt-3 text-[10px] text-slate-400"><span>Spencer's Enterprises Super Admin · Protected server API</span><span>Showing up to 300 recent orders</span></footer>
       </div>
     </main>
   );
