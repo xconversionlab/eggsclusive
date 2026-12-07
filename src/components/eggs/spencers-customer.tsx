@@ -163,92 +163,6 @@ const EMPTY: AppData = {
   partnerRequests: [],
 };
 
-function createMockPreviewData(): AppData {
-  const homeAddress: Address = {
-    id: "ADDR-PREVIEW-1",
-    type: "Home",
-    label: "Home",
-    recipient: "Karthik Subramanian",
-    line1: "No. 14, 2nd Cross Street, Besant Nagar",
-    line2: "Adyar",
-    city: "Chennai",
-    pincode: "600090",
-    landmark: "Near Elliot's Beach Arch",
-  };
-  const workAddress: Address = {
-    id: "ADDR-PREVIEW-2",
-    type: "Work",
-    label: "Work",
-    recipient: "Karthik Subramanian",
-    line1: "Floor 3, Lattice Bridge Road",
-    line2: "Thiruvanmiyur",
-    city: "Chennai",
-    pincode: "600041",
-    landmark: "Opposite Marundeeswarar Temple",
-  };
-  return {
-    profile: {
-      name: "Karthik Subramanian",
-      phone: "9840123456",
-      verified: true,
-    },
-    addresses: [homeAddress, workAddress],
-    activeAddressId: homeAddress.id,
-    quantities: { egg: 12, water: 1, milk: 0, curd: 0 },
-    noEmptyBottles: false,
-    orders: [
-      {
-        id: "SE-482190",
-        createdAt: "2026-11-15T06:45:00.000Z",
-        status: "out_for_delivery",
-        lines: [
-          { product: "egg", name: "Fresh Egg", quantity: 30 },
-          { product: "water", name: "Water Can", quantity: 2 },
-        ],
-        totalPaise: 27000,
-        deliveryOtp: "482910",
-        address: homeAddress,
-        awaitingQuote: false,
-        partnerName: "Murugan K",
-        partnerPhone: "98409 87654",
-      },
-      {
-        id: "SE-481744",
-        createdAt: "2026-11-12T07:20:00.000Z",
-        status: "delivered",
-        lines: [
-          { product: "egg", name: "Fresh Egg", quantity: 12 },
-          { product: "milk", name: "Milk", quantity: 2 },
-        ],
-        totalPaise: 8400,
-        deliveryOtp: "719204",
-        address: homeAddress,
-        awaitingQuote: false,
-        partnerName: "Senthil R",
-        partnerPhone: "98401 44512",
-      },
-      {
-        id: "SE-480912",
-        createdAt: "2026-11-08T08:10:00.000Z",
-        status: "cancelled",
-        lines: [{ product: "egg", name: "Fresh Egg", quantity: 30 }],
-        totalPaise: 21000,
-        deliveryOtp: "305811",
-        address: workAddress,
-        awaitingQuote: false,
-        refundPaise: 21000,
-      },
-    ],
-    walletPaise: 21000,
-    walletNotes: [
-      "₹210 credited to wallet for cancelled order SE-480912 (mock preview transaction).",
-    ],
-    complaints: [],
-    partnerRequests: [],
-  };
-}
-
-
 type ApiErrorBody = { ok?: boolean; error?: string };
 
 async function customerApi<T>(path: string, body?: unknown): Promise<T> {
@@ -292,7 +206,7 @@ function mapServerOrder(row: Record<string, unknown>, recipient: string): Custom
   const curd = Number(row.curdQuantity ?? 0);
   const addressText = String(row.deliveryAddress ?? "");
   const addressParts = addressText.split(",").map((part) => part.trim()).filter(Boolean);
-  const pincode = /^\\d{6}$/.test(addressParts.at(-1) ?? "") ? addressParts.pop()! : "";
+  const pincode = /^\d{6}$/.test(addressParts.at(-1) ?? "") ? addressParts.pop()! : "";
   const city = addressParts.length ? addressParts.pop()! : "";
   const createdAtValue = row.createdAt;
   const createdAt = typeof createdAtValue === "number"
@@ -760,7 +674,7 @@ export function SpencersCustomerApp() {
       customerApi<{ addresses: Record<string, unknown>[] }>("/api/native/addresses"),
       customerApi<{ balancePaise: number; transactions: Record<string, unknown>[] }>("/api/native/wallet"),
     ]);
-    const phoneDigits = customer.phone.replace(/\\D/g, "").slice(-10);
+    const phoneDigits = customer.phone.replace(/\D/g, "").slice(-10);
     const addresses = addressResult.addresses.map((item) => mapServerAddress(item, customer.name));
     const defaultAddress = addressResult.addresses.find((item) => item.is_default === true);
     const activeAddressId = defaultAddress
@@ -876,8 +790,8 @@ export function SpencersCustomerApp() {
   };
 
   const sendOtp = async () => {
-    const digits = phoneInput.replace(/\\D/g, "").slice(-10);
-    if (!/^[6-9]\\d{9}$/.test(digits)) {
+    const digits = phoneInput.replace(/\D/g, "").slice(-10);
+    if (!/^[6-9]\d{9}$/.test(digits)) {
       setLoginError("Enter a valid 10-digit Indian mobile number.");
       return;
     }
@@ -905,7 +819,7 @@ export function SpencersCustomerApp() {
 
   const verifyOtp = async () => {
     const code = otpInput.trim();
-    if (!/^\\d{6}$/.test(code)) {
+    if (!/^\d{6}$/.test(code)) {
       setLoginError("Enter the 6-digit OTP sent to your mobile.");
       return;
     }
@@ -1162,99 +1076,56 @@ export function SpencersCustomerApp() {
               Welcome home.
             </h2>
             <p className="mt-1.5 text-sm leading-relaxed text-sky-100">
-              Sign in with any 10-digit mobile number to preview the ordering
-              experience. No SMS is sent.
+              Sign in with your mobile number. We will send a one-time verification code by SMS.
             </p>
           </div>
 
           {!otpSent ? (
             <div className="space-y-4">
-              <Field
-                label="Your name"
-                value={nameInput}
-                onChange={setNameInput}
-                placeholder="Enter your name"
-              />
+              <Field label="Your name" value={nameInput} onChange={setNameInput} placeholder="Enter your name" />
               <Field
                 label="Mobile number"
                 value={phoneInput}
-                onChange={(value) =>
-                  setPhoneInput(value.replace(/\D/g, "").slice(0, 10))
-                }
+                onChange={(value) => setPhoneInput(value.replace(/\D/g, "").slice(0, 10))}
                 type="tel"
                 maxLength={10}
                 placeholder="10-digit mobile number"
               />
               <button
                 type="button"
-                disabled={
-                  authBusy ||
-                  phoneInput.replace(/\D/g, "").length !== 10 ||
-                  nameInput.trim().length < 2
-                }
+                disabled={authBusy || phoneInput.replace(/\D/g, "").length !== 10 || nameInput.trim().length < 2}
                 onClick={sendOtp}
                 className="press flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-brand px-4 text-sm font-semibold text-white transition hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-45"
               >
-                {authBusy ? "Preparing demo OTP..." : "Send mock OTP"}
+                {authBusy ? "Sending verification code..." : "Send verification code"}
                 <ArrowRight size={16} />
-              </button>
-              <button
-                type="button"
-                onClick={resetPreviewData}
-                className="flex min-h-11 w-full items-center justify-center rounded-xl border border-customer-line text-xs font-semibold text-brand-dark hover:bg-customer"
-              >
-                Continue directly with demo customer
               </button>
             </div>
           ) : (
             <div className="space-y-4">
               <p className="text-sm leading-relaxed text-customer-muted">
-                Simulated verification for{" "}
-                <strong className="text-customer-ink">+91 {phoneInput}</strong>.
-                Enter demo code{" "}
-                <strong className="font-mono text-brand-dark">
-                  {DEMO_OTP_CODE}
-                </strong>{" "}
-                below.
+                Enter the 6-digit code sent to <strong className="text-customer-ink">+91 {phoneInput}</strong>.
               </p>
               <Field
-                label="One-time password (simulated)"
+                label="One-time password"
                 value={otpInput}
-                onChange={(value) =>
-                  setOtpInput(value.replace(/\D/g, "").slice(0, 6))
-                }
+                onChange={(value) => setOtpInput(value.replace(/\D/g, "").slice(0, 6))}
                 type="text"
                 maxLength={6}
-                placeholder={DEMO_OTP_CODE}
+                placeholder="6-digit code"
               />
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOtpInput(DEMO_OTP_CODE);
-                    verifyOtp(DEMO_OTP_CODE);
-                  }}
-                  className="min-h-12 rounded-xl border border-brand/30 bg-brand-pale px-3.5 text-xs font-semibold text-brand-dark hover:bg-brand-pale/80"
-                >
-                  Fill {DEMO_OTP_CODE}
-                </button>
-                <button
-                  type="button"
-                  disabled={authBusy || otpInput.length !== 6}
-                  onClick={() => verifyOtp()}
-                  className="press flex min-h-12 flex-1 items-center justify-center rounded-xl bg-brand px-4 text-sm font-semibold text-white transition hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-45"
-                >
-                  {authBusy ? "Verifying..." : "Verify & continue"}
-                </button>
-              </div>
+              <button
+                type="button"
+                disabled={authBusy || otpInput.length !== 6}
+                onClick={verifyOtp}
+                className="press flex min-h-12 w-full items-center justify-center rounded-xl bg-brand px-4 text-sm font-semibold text-white transition hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                {authBusy ? "Verifying..." : "Verify & continue"}
+              </button>
               <div className="flex items-center justify-between gap-3 text-sm">
                 <button
                   type="button"
-                  onClick={() => {
-                    setOtpSent(false);
-                    setOtpInput("");
-                    setResendIn(0);
-                  }}
+                  onClick={() => { setOtpSent(false); setOtpInput(""); setResendIn(0); }}
                   className="min-h-11 py-2 font-medium text-brand hover:underline"
                 >
                   Change mobile number
@@ -1265,7 +1136,7 @@ export function SpencersCustomerApp() {
                   onClick={sendOtp}
                   className="min-h-11 py-2 font-medium text-brand hover:underline disabled:text-customer-muted disabled:no-underline"
                 >
-                  {resendIn > 0 ? `Resend in ${resendIn}s` : "Resend mock OTP"}
+                  {resendIn > 0 ? `Resend in ${resendIn}s` : "Resend code"}
                 </button>
               </div>
             </div>
@@ -1282,7 +1153,7 @@ export function SpencersCustomerApp() {
 
           <div className="mt-6 flex items-center justify-center gap-2 border-t border-customer-line pt-4 text-xs text-customer-muted">
             <ShieldCheck size={14} className="shrink-0 text-brand" />
-            <span>Local UI preview only — no real SMS or backend session</span>
+            <span>Your mobile number is protected by secure verification.</span>
           </div>
         </section>
       </main>
@@ -1331,7 +1202,7 @@ export function SpencersCustomerApp() {
     <div className="min-h-screen bg-customer pb-24 text-customer-ink md:pb-12">
       {/* Slim Prototype Disclosure Bar */}
       <div className="border-b border-customer-line bg-brand-pale/70 px-4 py-1.5 text-center text-xs text-brand-dark">
-        Visual UI/UX Prototype · Using local mock customer data, addresses, orders &amp; simulated OTP (no live APIs)
+        Live customer account · Secure SMS verification
       </div>
 
       {/* 3-Zone Top Bar */}
@@ -2031,14 +1902,7 @@ export function SpencersCustomerApp() {
                 </p>
               </div>
               <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={resetPreviewData}
-                  className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-customer-line bg-white px-3 text-xs font-semibold text-customer-ink hover:bg-customer"
-                >
-                  <RotateCcw size={14} />
-                  Reset mock data
-                </button>
+
                 <button
                   type="button"
                   onClick={logout}
