@@ -3,7 +3,7 @@
  * Brand-asset gate shared by browser-smoke.mjs (and unit-testable without a
  * browser): a canvas app is almost always a game / visually rich app, and
  * those must ship a custom share card — the generic placeholder card is
- * not acceptable for them (see .grok/skills/og/SKILL.md).
+ * not acceptable for them (see src/lib/og/site.json).
  *
  * Games must also set type=x:game in src/lib/og/site.json so the platform
  * injector emits og:type for X game-card unfurls, and public/x-banner.jpg for
@@ -27,10 +27,9 @@
  * favicon, PWA icons and title for a plain utility that keeps the generic image placeholder
  * card — where no card is the expected verdict rather than a failure.
  */
-import { existsSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync, statSync } from "node:fs";
 
 const OG_SITE_REL_PATH = "src/lib/og/site.json";
 function readOgSite(root) {
@@ -129,7 +128,7 @@ function brandWarningsOnDisk({
       `BRAND WARNING: ${workspaceRoot}/public/og.jpg is missing and this pass exists to `
         + "produce it. Generate the 1200x630 card from the app's own art and hand it over "
         + `per ${skillPath}. If no image-generation tool is available in this session, `
-        + "report that instead of reporting a pass — the app keeps the og.grok.me "
+        + "report that instead of reporting a pass — the app keeps the generic image fallback "
         + "placeholder.",
     );
   } else {
@@ -152,7 +151,7 @@ function brandWarningsOnDisk({
   }
 
   // Games with a custom link card must also ship the 50:11 X feed card.
-  // Skip while still on the og.grok.me placeholder — that pass has not started yet.
+  // Skip while still on the generic image fallback placeholder — that pass has not started yet.
   if (hasCanvas && cardPath !== undefined) {
     const bannerPath = join(workspaceRoot, "public/x-banner.jpg");
     if (!existsSync(bannerPath)) {
