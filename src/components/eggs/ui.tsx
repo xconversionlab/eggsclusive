@@ -87,7 +87,7 @@ export function Wordmark() {
       <span className="relative block h-5 w-3.5 rounded-full border border-ink bg-shell" aria-hidden>
         <span className="absolute top-1.5 left-1/2 h-1.5 w-1.5 -translate-x-1/2 rounded-full bg-mark" />
       </span>
-      Eggsclusive
+      Spencer&apos;s Enterprises
     </span>
   );
 }

@@ -14,7 +14,11 @@ android {
         targetSdk = 35
         versionCode = 12
         versionName = "1.2.8"
-        buildConfigField("String", "API_BASE_URL", "\"https://eggsclusive-preview.vercel.app\"")
+        val apiBaseUrl = (project.findProperty("API_BASE_URL") as String?)
+            ?.takeIf { it.isNotBlank() }
+            ?: System.getenv("API_BASE_URL")?.takeIf { it.isNotBlank() }
+            ?: "https://eggsclusive-preview.vercel.app"
+        buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
     }
 
     signingConfigs {

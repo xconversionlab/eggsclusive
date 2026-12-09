@@ -1,148 +1,156 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
-  ArrowRight,
+  AlertCircle,
   Briefcase,
   Building2,
   Check,
-  ChevronDown,
   ChevronRight,
   ClipboardList,
   Copy,
   Egg,
-  Handshake,
   House,
   LogOut,
   MapPin,
+  MessageCircle,
   Milk,
   Minus,
   Pencil,
+  Phone,
   Plus,
   RefreshCw,
-  RotateCcw,
   ShieldCheck,
   Soup,
   Trash2,
   UserRound,
   Wallet,
   X,
-  MessageCircle,
 } from "lucide-react";
+import { DeliveryMap, type MapCoords, type MapPlaceSuggestion } from "@/components/map/DeliveryMap";
 
 type Tab = "home" | "activity" | "wallet" | "profile";
 type ProductKey = "egg" | "water" | "milk" | "curd";
 type AddressType = "Home" | "Work" | "Hostel / PG" | "Other";
-type OrderStatus =
-  | "placed"
-  | "accepted"
-  | "preparing"
-  | "out_for_delivery"
-  | "delivered"
-  | "rejected"
-  | "cancelled";
 type OrderFilter = "all" | "active" | "completed";
 
-type Address = {
+type CustomerSession = {
   id: string;
-  type?: AddressType;
+  name: string;
+  phone: string;
+};
+
+type HealthState = {
+  persistentDatabaseReady: boolean;
+  otpConfigured: boolean;
+  onlinePaymentsEnabled: boolean;
+};
+
+type CatalogItem = {
+  unitPricePaise: number;
+  packLabel: string;
+  enabled: boolean;
+};
+
+type NativeCatalog = {
+  egg: CatalogItem;
+  water: CatalogItem;
+  milk: CatalogItem;
+  curd: CatalogItem;
+};
+
+type SavedAddress = {
+  id: string;
   label: string;
-  recipient: string;
-  line1: string;
-  line2: string;
+  door: string;
+  street: string;
+  area: string;
+  landmark: string;
+  deliveryInstructions: string;
   city: string;
   pincode: string;
-  landmark: string;
+  latitude: number | null;
+  longitude: number | null;
+  isDefault: boolean;
 };
 
-type OrderLine = { product: ProductKey; name: string; quantity: number };
+type DeliveryCheck = {
+  deliverable: boolean;
+  reasonCode: string;
+  message: string;
+  zoneName: string | null;
+  distanceMeters: number | null;
+  coveringVendorCount: number;
+};
 
-type CustomerOrder = {
+type OrderEvent = {
+  status: string;
+  note: string;
+  at: number;
+};
+
+type NativeOrder = {
   id: string;
-  createdAt: string;
-  status: OrderStatus;
-  lines: OrderLine[];
+  createdAt: number;
+  quantity: number;
+  eggQuantity: number;
+  waterCanQuantity: number;
+  milkQuantity: number;
+  curdQuantity: number;
+  milkUnitPricePaise: number;
+  curdUnitPricePaise: number;
+  bottleDepositPaise: number;
+  emptyBottlesToReturn: boolean;
   totalPaise: number;
+  payment: string;
+  paymentStatus: string;
+  status: string;
+  partnerName: string;
+  partnerPhone: string;
   deliveryOtp: string;
-  address: Address;
-  awaitingQuote: boolean;
-  partnerName?: string;
-  partnerPhone?: string;
-  refundPaise?: number;
+  addressLabel: string;
+  deliveryInstructions: string;
+  deliveryDistanceMeters: number | null;
+  deliveryAddress: string;
+  latitude: number | null;
+  longitude: number | null;
+  refundApplied: boolean;
+  events: OrderEvent[];
 };
 
-type Complaint = { id: string; message: string; createdAt: string };
-
-type AppData = {
-  profile: { name: string; phone: string; verified: boolean };
-  addresses: Address[];
-  activeAddressId: string | null;
-  quantities: Record<ProductKey, number>;
-  noEmptyBottles: boolean;
-  orders: CustomerOrder[];
-  walletPaise: number;
-  walletNotes: string[];
-  complaints: Complaint[];
-  partnerRequests: { name: string; phone: string; area: string; note: string }[];
+type WalletTransaction = {
+  id: string;
+  orderId: string | null;
+  type: string;
+  amountPaise: number;
+  balanceAfterPaise: number;
+  description: string;
+  createdAt: number;
 };
 
-const STORAGE_KEY = "spencers-enterprises-customer-preview-v2";
-const DEMO_OTP_CODE = "123456";
-
-const PRICE = { egg: 700, water: 3000, bottle: 15000 };
-
-const PRODUCT_NAMES: Record<ProductKey, string> = {
-  egg: "Fresh Egg",
-  water: "Water Can",
-  milk: "Milk",
-  curd: "Curd",
+type ComplaintItem = {
+  id: string;
+  message: string;
+  status: string;
+  createdAt: number;
 };
 
-const PRODUCT_META: Record<
-  ProductKey,
-  { unit: string; unitSingular: string; subtitle: string; rateLabel: string }
-> = {
-  egg: {
-    unit: "eggs",
-    unitSingular: "egg",
-    subtitle: "Farm-fresh white & country eggs, hand-checked before dispatch",
-    rateLabel: "₹7 per egg",
-  },
-  water: {
-    unit: "cans",
-    unitSingular: "can",
-    subtitle: "20-litre sealed drinking water can",
-    rateLabel: "₹30 per can · ₹150 refundable bottle deposit",
-  },
-  milk: {
-    unit: "units",
-    unitSingular: "unit",
-    subtitle: "Morning dairy pouch — price and pack size confirmed on request",
-    rateLabel: "Price confirmed before payment",
-  },
-  curd: {
-    unit: "units",
-    unitSingular: "unit",
-    subtitle: "Fresh thick set curd — price and pack size confirmed on request",
-    rateLabel: "Price confirmed before payment",
-  },
+type AddressDraft = {
+  id: string | null;
+  type: AddressType;
+  label: string;
+  door: string;
+  street: string;
+  area: string;
+  landmark: string;
+  deliveryInstructions: string;
+  city: string;
+  pincode: string;
+  latitude: number | null;
+  longitude: number | null;
 };
 
-const STATUS: Record<OrderStatus, string> = {
-  placed: "Order placed",
-  accepted: "Order accepted",
-  preparing: "Preparing your order",
-  out_for_delivery: "Out for delivery",
-  delivered: "Order delivered",
-  rejected: "Order declined",
-  cancelled: "Order cancelled",
-};
-
-const STATUS_STEPS: OrderStatus[] = [
-  "placed",
-  "accepted",
-  "preparing",
-  "out_for_delivery",
-  "delivered",
-];
+const DEFAULT_CHENNAI_CENTER: MapCoords = { latitude: 13.0067, longitude: 80.2571 };
+const BOTTLE_DEPOSIT_PAISE = 15000;
+const MIN_EGGS = 10;
 
 const ADDRESS_TYPES: { id: AddressType; label: string; icon: typeof House }[] = [
   { id: "Home", label: "Home", icon: House },
@@ -151,103 +159,15 @@ const ADDRESS_TYPES: { id: AddressType; label: string; icon: typeof House }[] = 
   { id: "Other", label: "Other", icon: MapPin },
 ];
 
-const EMPTY: AppData = {
-  profile: { name: "", phone: "", verified: false },
-  addresses: [],
-  activeAddressId: null,
-  quantities: { egg: 0, water: 0, milk: 0, curd: 0 },
-  noEmptyBottles: false,
-  orders: [],
-  walletPaise: 0,
-  walletNotes: [],
-  complaints: [],
-  partnerRequests: [],
+const STATUS_LABELS: Record<string, string> = {
+  placed: "Order placed",
+  accepted: "Partner assigned",
+  preparing: "Packing order",
+  out_for_delivery: "Out for delivery",
+  delivered: "Delivered",
+  cancelled: "Cancelled",
+  rejected: "Declined",
 };
-
-function createMockPreviewData(): AppData {
-  const homeAddress: Address = {
-    id: "ADDR-PREVIEW-1",
-    type: "Home",
-    label: "Home",
-    recipient: "Karthik Subramanian",
-    line1: "No. 14, 2nd Cross Street, Besant Nagar",
-    line2: "Adyar",
-    city: "Chennai",
-    pincode: "600090",
-    landmark: "Near Elliot's Beach Arch",
-  };
-  const workAddress: Address = {
-    id: "ADDR-PREVIEW-2",
-    type: "Work",
-    label: "Work",
-    recipient: "Karthik Subramanian",
-    line1: "Floor 3, Lattice Bridge Road",
-    line2: "Thiruvanmiyur",
-    city: "Chennai",
-    pincode: "600041",
-    landmark: "Opposite Marundeeswarar Temple",
-  };
-  return {
-    profile: {
-      name: "Karthik Subramanian",
-      phone: "9840123456",
-      verified: true,
-    },
-    addresses: [homeAddress, workAddress],
-    activeAddressId: homeAddress.id,
-    quantities: { egg: 12, water: 1, milk: 0, curd: 0 },
-    noEmptyBottles: false,
-    orders: [
-      {
-        id: "SE-482190",
-        createdAt: "2026-11-15T06:45:00.000Z",
-        status: "out_for_delivery",
-        lines: [
-          { product: "egg", name: "Fresh Egg", quantity: 30 },
-          { product: "water", name: "Water Can", quantity: 2 },
-        ],
-        totalPaise: 27000,
-        deliveryOtp: "482910",
-        address: homeAddress,
-        awaitingQuote: false,
-        partnerName: "Murugan K",
-        partnerPhone: "98409 87654",
-      },
-      {
-        id: "SE-481744",
-        createdAt: "2026-11-12T07:20:00.000Z",
-        status: "delivered",
-        lines: [
-          { product: "egg", name: "Fresh Egg", quantity: 12 },
-          { product: "milk", name: "Milk", quantity: 2 },
-        ],
-        totalPaise: 8400,
-        deliveryOtp: "719204",
-        address: homeAddress,
-        awaitingQuote: false,
-        partnerName: "Senthil R",
-        partnerPhone: "98401 44512",
-      },
-      {
-        id: "SE-480912",
-        createdAt: "2026-11-08T08:10:00.000Z",
-        status: "cancelled",
-        lines: [{ product: "egg", name: "Fresh Egg", quantity: 30 }],
-        totalPaise: 21000,
-        deliveryOtp: "305811",
-        address: workAddress,
-        awaitingQuote: false,
-        refundPaise: 21000,
-      },
-    ],
-    walletPaise: 21000,
-    walletNotes: [
-      "₹210 credited to wallet for cancelled order SE-480912 (mock preview transaction).",
-    ],
-    complaints: [],
-    partnerRequests: [],
-  };
-}
 
 const money = (paise: number) =>
   new Intl.NumberFormat("en-IN", {
@@ -256,2199 +176,1627 @@ const money = (paise: number) =>
     maximumFractionDigits: paise % 100 === 0 ? 0 : 2,
   }).format(paise / 100);
 
-const newId = (prefix: string) =>
-  prefix + "-" + Date.now().toString().slice(-7);
+const formatDateTime = (ts: number) =>
+  new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short" }).format(new Date(ts));
 
-const dateLabel = (value: string) =>
-  new Date(value).toLocaleString("en-IN", {
-    day: "numeric",
-    month: "short",
-    year: "numeric",
-    hour: "numeric",
-    minute: "2-digit",
-  });
+const formatDistance = (meters: number | null) => {
+  if (meters === null) return "";
+  if (meters < 1000) return `${Math.round(meters)} m away`;
+  return `${(meters / 1000).toFixed(1)} km away`;
+};
 
-function inferAddressType(label: string, explicit?: AddressType): AddressType {
-  if (explicit) return explicit;
-  const trimmed = label.trim().toLowerCase();
-  if (trimmed === "home") return "Home";
-  if (trimmed === "work" || trimmed === "office") return "Work";
-  if (trimmed === "hostel / pg" || trimmed === "hostel" || trimmed === "pg")
-    return "Hostel / PG";
+function inferAddressType(label: string): AddressType {
+  if (label === "Home" || label === "Work" || label === "Hostel / PG") return label;
   return "Other";
 }
 
-function BrandMark({ small = false }: { small?: boolean }) {
-  const [failed, setFailed] = useState(false);
-  const frameClass = small
-    ? "grid h-10 w-10 shrink-0 place-items-center overflow-hidden rounded-xl bg-brand-dark text-white"
-    : "grid h-14 w-14 shrink-0 place-items-center overflow-hidden rounded-2xl bg-brand-dark text-white";
-  return (
-    <div className={frameClass}>
-      {failed ? (
-        <span className="font-display text-lg font-semibold">S</span>
-      ) : (
-        <img
-          src="/spencers-mark.jpg"
-          alt="Spencer's Enterprises"
-          referrerPolicy="no-referrer"
-          onError={() => setFailed(true)}
-          className={small ? "h-10 w-10 object-cover" : "h-14 w-14 object-cover"}
-        />
-      )}
-    </div>
-  );
-}
-
-function QuantityControl({
-  value,
-  onChange,
-  unit,
-  unitSingular,
-  productName,
-}: {
-  value: number;
-  onChange: (n: number) => void;
-  unit: string;
-  unitSingular: string;
-  productName: string;
-}) {
-  return (
-    <div className="inline-flex items-center rounded-xl border border-customer-line bg-customer/70 p-1">
-      <button
-        type="button"
-        aria-label={`Decrease ${productName} quantity`}
-        onClick={() => onChange(Math.max(0, value - 1))}
-        disabled={value === 0}
-        className="press grid h-10 w-10 place-items-center rounded-lg bg-white text-brand-dark transition hover:bg-brand-pale disabled:cursor-not-allowed disabled:opacity-40"
-      >
-        <Minus size={15} />
-      </button>
-      <div className="min-w-16 px-2 text-center">
-        <div className="text-base font-semibold tabular-nums leading-tight text-customer-ink">
-          {value}
-        </div>
-        <div className="text-[11px] leading-tight text-customer-muted">
-          {value === 1 ? unitSingular : unit}
-        </div>
-      </div>
-      <button
-        type="button"
-        aria-label={`Increase ${productName} quantity`}
-        onClick={() => onChange(value + 1)}
-        className="press grid h-10 w-10 place-items-center rounded-lg bg-brand-dark text-white transition hover:bg-brand"
-      >
-        <Plus size={15} />
-      </button>
-    </div>
-  );
-}
-
-function ProductIcon({ product }: { product: ProductKey }) {
-  const [waterImgError, setWaterImgError] = useState(false);
-  const shared = "h-7 w-7";
-  if (product === "egg") {
-    return <Egg className={shared + " text-amber-700"} strokeWidth={1.6} />;
+function emptyAddressDraft(existing?: SavedAddress | null): AddressDraft {
+  if (existing) {
+    return {
+      id: existing.id,
+      type: inferAddressType(existing.label),
+      label: existing.label,
+      door: existing.door,
+      street: existing.street,
+      area: existing.area,
+      landmark: existing.landmark,
+      deliveryInstructions: existing.deliveryInstructions,
+      city: existing.city || "Chennai",
+      pincode: existing.pincode,
+      latitude: existing.latitude,
+      longitude: existing.longitude,
+    };
   }
-  if (product === "water") {
-    if (waterImgError) {
-      return (
-        <RefreshCw className={shared + " text-brand"} strokeWidth={1.6} />
-      );
-    }
-    return (
-      <img
-        src="/water-can.jpg"
-        alt="20-litre water can"
-        referrerPolicy="no-referrer"
-        onError={() => setWaterImgError(true)}
-        className="h-12 w-12 rounded-xl object-contain"
-      />
-    );
+  return {
+    id: null,
+    type: "Home",
+    label: "Home",
+    door: "",
+    street: "",
+    area: "",
+    landmark: "",
+    deliveryInstructions: "",
+    city: "Chennai",
+    pincode: "",
+    latitude: null,
+    longitude: null,
+  };
+}
+
+async function fetchJson<T>(url: string, init: RequestInit = {}): Promise<T> {
+  const response = await fetch(url, {
+    ...init,
+    credentials: "same-origin",
+    cache: "no-store",
+    headers: {
+      ...(init.body ? { "content-type": "application/json" } : {}),
+      ...(init.headers as Record<string, string> | undefined),
+    },
+  });
+  const data = (await response.json().catch(() => ({}))) as { ok?: boolean; error?: string };
+  if (!response.ok || data.ok === false) {
+    throw new Error(data.error || "The request could not be completed.");
   }
-  if (product === "milk") {
-    return <Milk className={shared + " text-sky-700"} strokeWidth={1.6} />;
-  }
-  return <Soup className={shared + " text-rose-700"} strokeWidth={1.6} />;
-}
-
-function ProductCard({
-  product,
-  quantity,
-  setQuantity,
-  noEmptyBottles,
-  setNoEmptyBottles,
-}: {
-  product: ProductKey;
-  quantity: number;
-  setQuantity: (n: number) => void;
-  noEmptyBottles: boolean;
-  setNoEmptyBottles: (v: boolean) => void;
-}) {
-  const meta = PRODUCT_META[product];
-  const isUnpriced = product === "milk" || product === "curd";
-  const total =
-    product === "egg"
-      ? PRICE.egg * quantity
-      : product === "water"
-        ? PRICE.water * quantity + (noEmptyBottles ? PRICE.bottle * quantity : 0)
-        : 0;
-
-  return (
-    <article
-      className={
-        "rounded-2xl border bg-white p-5 transition-colors " +
-        (quantity > 0
-          ? "border-brand/45 shadow-card"
-          : "border-customer-line hover:border-brand/25")
-      }
-    >
-      <div className="flex items-start gap-4">
-        <div className="grid h-16 w-16 shrink-0 place-items-center rounded-2xl border border-customer-line/70 bg-brand-pale/70">
-          <ProductIcon product={product} />
-        </div>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-start justify-between gap-3">
-            <div className="min-w-0">
-              <h3 className="text-base font-semibold text-customer-ink">
-                {PRODUCT_NAMES[product]}
-              </h3>
-              <p className="mt-1 text-xs leading-relaxed text-customer-muted">
-                {meta.subtitle}
-              </p>
-            </div>
-            <div className="shrink-0 text-right">
-              <p className="text-base font-semibold tabular-nums text-brand-dark">
-                {isUnpriced
-                  ? quantity > 0
-                    ? "Quote"
-                    : "—"
-                  : quantity > 0
-                    ? money(total)
-                    : "—"}
-              </p>
-              <p className="mt-0.5 text-[11px] text-customer-muted">
-                Line total
-              </p>
-            </div>
-          </div>
-
-          <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
-            <p className="text-xs font-semibold text-brand">{meta.rateLabel}</p>
-            <QuantityControl
-              value={quantity}
-              onChange={setQuantity}
-              unit={meta.unit}
-              unitSingular={meta.unitSingular}
-              productName={PRODUCT_NAMES[product]}
-            />
-          </div>
-        </div>
-      </div>
-
-      {product === "egg" ? (
-        <div className="mt-4 flex flex-wrap items-center gap-2 border-t border-customer-line pt-4">
-          <span className="mr-1 text-xs font-medium text-customer-muted">
-            Quick pack
-          </span>
-          {[6, 12, 30, 60, 120].map((n) => (
-            <button
-              type="button"
-              key={n}
-              onClick={() => setQuantity(n)}
-              className={
-                "press min-h-9 rounded-lg border px-3 py-1.5 text-xs font-semibold tabular-nums transition-colors " +
-                (quantity === n
-                  ? "border-brand bg-brand text-white"
-                  : "border-customer-line bg-white text-customer-ink hover:border-brand/40 hover:bg-brand-pale/50")
-              }
-            >
-              {n}
-            </button>
-          ))}
-          {quantity > 0 ? (
-            <button
-              type="button"
-              onClick={() => setQuantity(0)}
-              className="ml-auto min-h-9 px-2 text-xs font-medium text-customer-muted hover:text-customer-ink"
-            >
-              Clear
-            </button>
-          ) : null}
-        </div>
-      ) : null}
-
-      {product === "water" ? (
-        <div className="mt-4 border-t border-customer-line pt-4">
-          <label className="flex min-h-11 cursor-pointer items-center gap-3 rounded-xl border border-customer-line/80 bg-customer/60 px-3.5 py-2.5 text-sm text-brand-dark transition hover:bg-brand-pale/60">
-            <input
-              type="checkbox"
-              checked={noEmptyBottles}
-              onChange={(e) => setNoEmptyBottles(e.target.checked)}
-              className="h-4 w-4 shrink-0 accent-sky-700"
-            />
-            <RefreshCw size={16} className="shrink-0 text-brand" />
-            <span className="flex-1 text-xs font-medium sm:text-sm">
-              I don't have empty bottles to return (+₹150 refundable deposit /
-              can)
-            </span>
-          </label>
-          {quantity > 0 ? (
-            <div className="mt-3 space-y-2 pt-1 text-sm">
-              <PriceRow
-                label="Water refill"
-                detail={`${money(PRICE.water)} × ${quantity} ${quantity === 1 ? "can" : "cans"}`}
-                value={PRICE.water * quantity}
-              />
-              <PriceRow
-                label="Bottle deposit"
-                detail={`${money(PRICE.bottle)} × ${noEmptyBottles ? quantity : 0} ${noEmptyBottles && quantity === 1 ? "bottle" : "bottles"}`}
-                value={PRICE.bottle * (noEmptyBottles ? quantity : 0)}
-              />
-            </div>
-          ) : null}
-        </div>
-      ) : null}
-    </article>
-  );
-}
-
-function PriceRow({
-  label,
-  detail,
-  value,
-}: {
-  label: string;
-  detail: string;
-  value: number;
-}) {
-  return (
-    <div className="flex items-center justify-between gap-3">
-      <div className="min-w-0">
-        <p className="font-medium text-customer-ink">{label}</p>
-        <p className="text-xs text-customer-muted">{detail}</p>
-      </div>
-      <strong className="shrink-0 tabular-nums text-brand-dark">
-        {money(value)}
-      </strong>
-    </div>
-  );
-}
-
-function BottomNav({
-  active,
-  onChange,
-  activeOrderCount,
-}: {
-  active: Tab;
-  onChange: (tab: Tab) => void;
-  activeOrderCount: number;
-}) {
-  const items: { id: Tab; label: string; icon: typeof House }[] = [
-    { id: "home", label: "Order", icon: House },
-    { id: "activity", label: "Status", icon: ClipboardList },
-    { id: "wallet", label: "Wallet", icon: Wallet },
-    { id: "profile", label: "Profile", icon: UserRound },
-  ];
-  return (
-    <nav
-      className="fixed inset-x-0 bottom-0 z-30 border-t border-customer-line bg-white/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-md md:hidden"
-      aria-label="Customer navigation"
-    >
-      <div className="mx-auto grid h-16 max-w-xl grid-cols-4 px-2">
-        {items.map(({ id, label, icon: Icon }) => {
-          const isActive = active === id;
-          return (
-            <button
-              key={id}
-              type="button"
-              onClick={() => onChange(id)}
-              className={
-                "relative flex min-h-12 flex-col items-center justify-center gap-1 rounded-xl text-[11px] font-medium transition-colors " +
-                (isActive
-                  ? "text-brand"
-                  : "text-customer-muted hover:text-customer-ink")
-              }
-            >
-              <span className="relative">
-                <Icon size={21} strokeWidth={isActive ? 2.2 : 1.75} />
-                {id === "activity" && activeOrderCount > 0 ? (
-                  <span className="absolute -right-2.5 -top-1 grid h-4 min-w-4 place-items-center rounded-full bg-brand px-1 text-[10px] font-bold tabular-nums text-white">
-                    {activeOrderCount}
-                  </span>
-                ) : null}
-              </span>
-              <span className={isActive ? "font-semibold" : ""}>{label}</span>
-            </button>
-          );
-        })}
-      </div>
-    </nav>
-  );
-}
-
-function Field({
-  label,
-  value,
-  onChange,
-  placeholder,
-  type = "text",
-  maxLength,
-  error,
-}: {
-  label: string;
-  value: string;
-  onChange: (v: string) => void;
-  placeholder?: string;
-  type?: string;
-  maxLength?: number;
-  error?: string;
-}) {
-  return (
-    <label className="block">
-      <span className="mb-1.5 block text-xs font-semibold text-customer-ink">
-        {label}
-      </span>
-      <input
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        type={type}
-        maxLength={maxLength}
-        placeholder={placeholder}
-        className={
-          "min-h-11 w-full rounded-xl border bg-white px-3.5 text-sm text-customer-ink outline-none transition placeholder:text-customer-muted/70 " +
-          (error
-            ? "border-red-400 focus:border-red-600 focus:ring-2 focus:ring-red-200"
-            : "border-customer-line focus:border-brand focus:ring-2 focus:ring-brand/15")
-        }
-      />
-      {error ? (
-        <span className="mt-1 block text-xs text-red-700">{error}</span>
-      ) : null}
-    </label>
-  );
+  return data as T;
 }
 
 export function SpencersCustomerApp() {
-  const [data, setData] = useState<AppData>(EMPTY);
-  const [hydrated, setHydrated] = useState(false);
-  const [authBusy, setAuthBusy] = useState(false);
-  const [resendIn, setResendIn] = useState(0);
   const [tab, setTab] = useState<Tab>("home");
-  const [orderFilter, setOrderFilter] = useState<OrderFilter>("all");
-  const [phoneInput, setPhoneInput] = useState("");
-  const [nameInput, setNameInput] = useState("");
-  const [otpInput, setOtpInput] = useState("");
-  const [otpSent, setOtpSent] = useState(false);
-  const [loginError, setLoginError] = useState("");
-  const [notice, setNotice] = useState("");
-  const [copiedOtpOrderId, setCopiedOtpOrderId] = useState<string | null>(null);
-  const [addressPickerOpen, setAddressPickerOpen] = useState(false);
+  const [booting, setBooting] = useState(true);
+  const [customer, setCustomer] = useState<CustomerSession | null>(null);
+  const [health, setHealth] = useState<HealthState>({
+    persistentDatabaseReady: true,
+    otpConfigured: true,
+    onlinePaymentsEnabled: false,
+  });
+  const [catalog, setCatalog] = useState<NativeCatalog>({
+    egg: { unitPricePaise: 700, packLabel: "per egg", enabled: true },
+    water: { unitPricePaise: 3000, packLabel: "20-litre can", enabled: true },
+    milk: { unitPricePaise: 0, packLabel: "", enabled: false },
+    curd: { unitPricePaise: 0, packLabel: "", enabled: false },
+  });
 
-  const [editingAddressId, setEditingAddressId] = useState<string | null>(null);
-  const [addressForm, setAddressForm] = useState<Omit<Address, "id">>({
-    type: "Home",
-    label: "Home",
-    recipient: "",
-    line1: "",
-    line2: "",
-    city: "Chennai",
-    pincode: "",
-    landmark: "",
+  const [addresses, setAddresses] = useState<SavedAddress[]>([]);
+  const [selectedAddressId, setSelectedAddressId] = useState<string | null>(null);
+  const [guestLocation, setGuestLocation] = useState<{ coords: MapCoords; label: string } | null>(null);
+  const [deliveryCheck, setDeliveryCheck] = useState<DeliveryCheck | null>(null);
+  const [checkingDelivery, setCheckingDelivery] = useState(false);
+
+  const [quantities, setQuantities] = useState<Record<ProductKey, number>>({
+    egg: 0,
+    water: 0,
+    milk: 0,
+    curd: 0,
   });
-  const [addressEditorOpen, setAddressEditorOpen] = useState(false);
+  const [emptyBottlesToReturn, setEmptyBottlesToReturn] = useState(true);
+  const [orderInstructions, setOrderInstructions] = useState("");
+  const [placingOrder, setPlacingOrder] = useState(false);
+
+  const [orders, setOrders] = useState<NativeOrder[]>([]);
+  const [orderFilter, setOrderFilter] = useState<OrderFilter>("all");
+  const [walletBalancePaise, setWalletBalancePaise] = useState(0);
+  const [walletTransactions, setWalletTransactions] = useState<WalletTransaction[]>([]);
+  const [complaints, setComplaints] = useState<ComplaintItem[]>([]);
   const [complaintText, setComplaintText] = useState("");
-  const [partnerOpen, setPartnerOpen] = useState(false);
-  const [partnerForm, setPartnerForm] = useState({
-    name: "",
-    phone: "",
-    area: "",
-    note: "",
-  });
+  const [submittingComplaint, setSubmittingComplaint] = useState(false);
+
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const [copiedId, setCopiedId] = useState("");
+
+  // Auth modal
+  const [authModalOpen, setAuthModalOpen] = useState(false);
+  const [authName, setAuthName] = useState("");
+  const [authPhone, setAuthPhone] = useState("");
+  const [authOtpSent, setAuthOtpSent] = useState(false);
+  const [authOtpCode, setAuthOtpCode] = useState("");
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authError, setAuthError] = useState("");
+  const [resendTimer, setResendTimer] = useState(0);
+
+  // Address / Location editor modal
+  const [addressModalOpen, setAddressModalOpen] = useState(false);
+  const [addressDraft, setAddressDraft] = useState<AddressDraft>(() => emptyAddressDraft());
+  const [addressModalCheck, setAddressModalCheck] = useState<DeliveryCheck | null>(null);
+  const [addressModalBusy, setAddressModalBusy] = useState(false);
+  const [addressModalError, setAddressModalError] = useState("");
+  const reverseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const activeAddress = useMemo(
+    () => addresses.find((a) => a.id === selectedAddressId) ?? addresses.find((a) => a.isDefault) ?? addresses[0] ?? null,
+    [addresses, selectedAddressId],
+  );
+
+  const activeCoords = useMemo<MapCoords | null>(() => {
+    if (activeAddress && activeAddress.latitude !== null && activeAddress.longitude !== null) {
+      return { latitude: activeAddress.latitude, longitude: activeAddress.longitude };
+    }
+    return guestLocation?.coords ?? null;
+  }, [activeAddress, guestLocation]);
 
   useEffect(() => {
-    try {
-      const raw = localStorage.getItem(STORAGE_KEY);
-      if (raw) {
-        const saved = JSON.parse(raw) as Partial<AppData>;
-        const seeded = createMockPreviewData();
-        setData({
-          ...seeded,
-          ...saved,
-          profile: { ...seeded.profile, ...saved.profile },
-          quantities: { ...seeded.quantities, ...saved.quantities },
-        });
-        setNameInput(saved.profile?.name ?? seeded.profile.name);
-        setPhoneInput(saved.profile?.phone ?? seeded.profile.phone);
-      } else {
-        const seeded = createMockPreviewData();
-        setData(seeded);
-        setNameInput(seeded.profile.name);
-        setPhoneInput(seeded.profile.phone);
-      }
-    } catch {
-      const seeded = createMockPreviewData();
-      setData(seeded);
-      setNameInput(seeded.profile.name);
-      setPhoneInput(seeded.profile.phone);
+    if (activeAddress?.deliveryInstructions) {
+      setOrderInstructions(activeAddress.deliveryInstructions);
+    } else if (!activeAddress) {
+      setOrderInstructions("");
     }
-    setHydrated(true);
+  }, [activeAddress?.id]);
+
+  useEffect(() => {
+    if (resendTimer <= 0) return;
+    const t = setTimeout(() => setResendTimer((v) => Math.max(0, v - 1)), 1000);
+    return () => clearTimeout(t);
+  }, [resendTimer]);
+
+  const loadCustomerAccountData = useCallback(async () => {
+    const [addrRes, orderRes, walletRes, compRes] = await Promise.all([
+      fetchJson<{ ok: true; addresses: SavedAddress[] }>("/api/native/addresses"),
+      fetchJson<{ ok: true; orders: NativeOrder[] }>("/api/native/orders"),
+      fetchJson<{ ok: true; balancePaise: number; transactions: WalletTransaction[] }>("/api/native/wallet"),
+      fetchJson<{ ok: true; complaints: ComplaintItem[] }>("/api/native/complaints"),
+    ]);
+    setAddresses(addrRes.addresses);
+    setSelectedAddressId((prev) => {
+      if (prev && addrRes.addresses.some((a) => a.id === prev)) return prev;
+      return addrRes.addresses.find((a) => a.isDefault)?.id ?? addrRes.addresses[0]?.id ?? null;
+    });
+    setOrders(orderRes.orders);
+    setWalletBalancePaise(walletRes.balancePaise);
+    setWalletTransactions(walletRes.transactions);
+    setComplaints(compRes.complaints);
   }, []);
 
-  useEffect(() => {
-    if (hydrated) {
-      try {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
-      } catch {
-        // Ignore storage quota errors in restricted preview environments.
+  const refreshBootstrap = useCallback(async () => {
+    setBooting(true);
+    setError("");
+    try {
+      const [sessionRes, catalogRes, healthRes] = await Promise.all([
+        fetchJson<{ ok: true; authenticated: boolean; customer?: CustomerSession }>("/api/customer-auth/session"),
+        fetchJson<{ ok: true; catalog: NativeCatalog }>("/api/native/catalog").catch(() => null),
+        fetchJson<{ ok: true } & HealthState>("/api/native/health").catch(() => null),
+      ]);
+      if (catalogRes?.catalog) setCatalog(catalogRes.catalog);
+      if (healthRes) {
+        setHealth({
+          persistentDatabaseReady: Boolean(healthRes.persistentDatabaseReady),
+          otpConfigured: Boolean(healthRes.otpConfigured),
+          onlinePaymentsEnabled: Boolean(healthRes.onlinePaymentsEnabled),
+        });
       }
+      if (sessionRes.authenticated && sessionRes.customer) {
+        setCustomer(sessionRes.customer);
+        await loadCustomerAccountData();
+      } else {
+        setCustomer(null);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not load Spencer's Enterprises.");
+    } finally {
+      setBooting(false);
     }
-  }, [data, hydrated]);
+  }, [loadCustomerAccountData]);
 
   useEffect(() => {
-    if (resendIn <= 0) return;
-    const timer = window.setTimeout(
-      () => setResendIn((value) => Math.max(0, value - 1)),
-      1000,
-    );
-    return () => window.clearTimeout(timer);
-  }, [resendIn]);
+    void refreshBootstrap();
+  }, [refreshBootstrap]);
 
-  const activeAddress =
-    data.addresses.find((a) => a.id === data.activeAddressId) ??
-    data.addresses[0] ??
-    null;
+  // Verify live delivery eligibility whenever active coordinates or quantities change
+  useEffect(() => {
+    if (!activeCoords) {
+      setDeliveryCheck(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = setTimeout(async () => {
+      setCheckingDelivery(true);
+      try {
+        const hasAnyQty =
+          quantities.egg > 0 || quantities.water > 0 || quantities.milk > 0 || quantities.curd > 0;
+        const result = await fetchJson<{ ok: true } & DeliveryCheck>("/api/native/delivery/check", {
+          method: "POST",
+          body: JSON.stringify({
+            latitude: activeCoords.latitude,
+            longitude: activeCoords.longitude,
+            ...(hasAnyQty ? { quantities } : {}),
+          }),
+        });
+        if (!cancelled) setDeliveryCheck(result);
+      } catch {
+        if (!cancelled) setDeliveryCheck(null);
+      } finally {
+        if (!cancelled) setCheckingDelivery(false);
+      }
+    }, 250);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [activeCoords?.latitude, activeCoords?.longitude, quantities]);
 
-  const waterDeposit = data.noEmptyBottles
-    ? data.quantities.water * PRICE.bottle
-    : 0;
-  const knownTotal =
-    data.quantities.egg * PRICE.egg +
-    data.quantities.water * PRICE.water +
-    waterDeposit;
-  const hasUnpriced = data.quantities.milk > 0 || data.quantities.curd > 0;
-  const selectedCount = Object.values(data.quantities).reduce(
-    (sum, n) => sum + n,
-    0,
+  const checkCoordinatesAvailability = useCallback(async (coords: MapCoords) => {
+    try {
+      const result = await fetchJson<{ ok: true } & DeliveryCheck>("/api/native/delivery/check", {
+        method: "POST",
+        body: JSON.stringify({ latitude: coords.latitude, longitude: coords.longitude }),
+      });
+      setAddressModalCheck(result);
+    } catch {
+      setAddressModalCheck(null);
+    }
+  }, []);
+
+  const handleModalPinChange = useCallback(
+    (coords: MapCoords) => {
+      setAddressDraft((prev) => ({
+        ...prev,
+        latitude: coords.latitude,
+        longitude: coords.longitude,
+      }));
+      void checkCoordinatesAvailability(coords);
+
+      if (reverseTimerRef.current) clearTimeout(reverseTimerRef.current);
+      reverseTimerRef.current = setTimeout(async () => {
+        try {
+          const res = await fetchJson<{ ok: true; place: MapPlaceSuggestion | null }>(
+            `/api/native/geocode/reverse?lat=${coords.latitude}&lng=${coords.longitude}`,
+          );
+          const p = res.place;
+          if (!p) return;
+          setAddressDraft((prev) => ({
+            ...prev,
+            door: prev.door || p.door,
+            street: p.street || prev.street,
+            area: p.area || prev.area,
+            landmark: prev.landmark || p.landmark,
+            city: p.city || prev.city || "Chennai",
+            pincode: p.pincode || prev.pincode,
+          }));
+        } catch {
+          // Silent reverse geocode fallback: user can still type fields manually
+        }
+      }, 450);
+    },
+    [checkCoordinatesAvailability],
   );
-  const activeOrders = useMemo(
-    () =>
-      data.orders.filter(
-        (o) => !["delivered", "cancelled", "rejected"].includes(o.status),
-      ),
-    [data.orders],
+
+  const handleModalPlaceSelect = useCallback(
+    (place: MapPlaceSuggestion) => {
+      setAddressDraft((prev) => ({
+        ...prev,
+        door: prev.door || place.door,
+        street: place.street || prev.street,
+        area: place.area || prev.area,
+        landmark: place.landmark || prev.landmark,
+        city: place.city || prev.city || "Chennai",
+        pincode: place.pincode || prev.pincode,
+        latitude: place.latitude,
+        longitude: place.longitude,
+      }));
+      void checkCoordinatesAvailability({ latitude: place.latitude, longitude: place.longitude });
+    },
+    [checkCoordinatesAvailability],
   );
-  const latestOrder = activeOrders[0] ?? data.orders[0] ?? null;
-  const refundTotal = useMemo(() => data.walletPaise, [data.walletPaise]);
+
+  const openAddressModal = (existing?: SavedAddress | null) => {
+    const draft = emptyAddressDraft(existing ?? null);
+    if (!draft.latitude && guestLocation) {
+      draft.latitude = guestLocation.coords.latitude;
+      draft.longitude = guestLocation.coords.longitude;
+    }
+    setAddressDraft(draft);
+    setAddressModalError("");
+    setAddressModalCheck(null);
+    setAddressModalOpen(true);
+    if (draft.latitude !== null && draft.longitude !== null) {
+      void checkCoordinatesAvailability({ latitude: draft.latitude, longitude: draft.longitude });
+    }
+  };
+
+  const handleSaveAddress = async (e: FormEvent) => {
+    e.preventDefault();
+    setAddressModalError("");
+    if (addressDraft.latitude === null || addressDraft.longitude === null) {
+      setAddressModalError("Tap on the map, search a street, or use GPS to pin your delivery doorstep.");
+      return;
+    }
+    const label = addressDraft.type === "Other" ? addressDraft.label.trim() || "Other" : addressDraft.type;
+    if (!addressDraft.door.trim() || !addressDraft.street.trim() || !addressDraft.area.trim() || !addressDraft.city.trim()) {
+      setAddressModalError("Complete door/flat number, street, area, and city.");
+      return;
+    }
+    if (!/^\d{6}$/.test(addressDraft.pincode.trim())) {
+      setAddressModalError("Enter a valid 6-digit Indian pincode.");
+      return;
+    }
+
+    // Logged-out visitor: save temporary map pin locally in session memory and close
+    if (!customer) {
+      setGuestLocation({
+        coords: { latitude: addressDraft.latitude, longitude: addressDraft.longitude },
+        label: [addressDraft.street.trim(), addressDraft.area.trim()].filter(Boolean).join(", "),
+      });
+      setOrderInstructions(addressDraft.deliveryInstructions.trim());
+      setAddressModalOpen(false);
+      setNotice("Delivery location pinned. Sign in with your mobile number when placing your order.");
+      return;
+    }
+
+    setAddressModalBusy(true);
+    try {
+      const targetId = addressDraft.id ?? `ADDR-${Date.now()}`;
+      const record: SavedAddress = {
+        id: targetId,
+        label,
+        door: addressDraft.door.trim(),
+        street: addressDraft.street.trim(),
+        area: addressDraft.area.trim(),
+        landmark: addressDraft.landmark.trim(),
+        deliveryInstructions: addressDraft.deliveryInstructions.trim(),
+        city: addressDraft.city.trim(),
+        pincode: addressDraft.pincode.trim(),
+        latitude: addressDraft.latitude,
+        longitude: addressDraft.longitude,
+        isDefault: true,
+      };
+      const updated = [
+        record,
+        ...addresses.filter((a) => a.id !== targetId).map((a) => ({ ...a, isDefault: false })),
+      ].slice(0, 4);
+
+      await fetchJson<{ ok: true }>("/api/native/addresses", {
+        method: "POST",
+        body: JSON.stringify({ addresses: updated }),
+      });
+      await loadCustomerAccountData();
+      setSelectedAddressId(targetId);
+      setAddressModalOpen(false);
+      setNotice("Delivery address saved and pinned.");
+    } catch (err) {
+      setAddressModalError(err instanceof Error ? err.message : "Could not save delivery address.");
+    } finally {
+      setAddressModalBusy(false);
+    }
+  };
+
+  const handleDeleteAddress = async (id: string) => {
+    if (!customer) return;
+    setError("");
+    try {
+      const remaining = addresses
+        .filter((a) => a.id !== id)
+        .map((a, idx) => ({ ...a, isDefault: idx === 0 }));
+      await fetchJson("/api/native/addresses", {
+        method: "POST",
+        body: JSON.stringify({ addresses: remaining }),
+      });
+      await loadCustomerAccountData();
+      setNotice("Address removed.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not delete address.");
+    }
+  };
+
+  const handleSetDefaultAddress = async (id: string) => {
+    setSelectedAddressId(id);
+    if (!customer) return;
+    try {
+      const updated = addresses.map((a) => ({ ...a, isDefault: a.id === id }));
+      await fetchJson("/api/native/addresses", {
+        method: "POST",
+        body: JSON.stringify({ addresses: updated }),
+      });
+      setAddresses(updated);
+    } catch {
+      // keep local selection even if persistence call fails transiently
+    }
+  };
+
+  const handleRequestOtp = async (e: FormEvent) => {
+    e.preventDefault();
+    setAuthError("");
+    setAuthBusy(true);
+    try {
+      const res = await fetchJson<{ ok: true; resendAfterSeconds?: number }>("/api/customer-auth/request-otp", {
+        method: "POST",
+        body: JSON.stringify({ phone: authPhone }),
+      });
+      setAuthOtpSent(true);
+      setResendTimer(res.resendAfterSeconds ?? 60);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : "Could not send OTP.");
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleVerifyOtp = async (e: FormEvent) => {
+    e.preventDefault();
+    setAuthError("");
+    setAuthBusy(true);
+    try {
+      const res = await fetchJson<{ ok: true; customer: CustomerSession }>("/api/customer-auth/verify-otp", {
+        method: "POST",
+        body: JSON.stringify({ phone: authPhone, code: authOtpCode, name: authName }),
+      });
+      setCustomer(res.customer);
+      setAuthModalOpen(false);
+      setAuthOtpSent(false);
+      setAuthOtpCode("");
+      await loadCustomerAccountData();
+      setNotice(`Signed in as ${res.customer.name}.`);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : "Invalid verification code.");
+    } finally {
+      setAuthBusy(false);
+    }
+  };
+
+  const handleLogout = async () => {
+    try {
+      await fetchJson("/api/customer-auth/logout", { method: "POST", body: JSON.stringify({}) });
+    } catch {
+      // clear local state anyway
+    }
+    setCustomer(null);
+    setAddresses([]);
+    setSelectedAddressId(null);
+    setOrders([]);
+    setWalletBalancePaise(0);
+    setWalletTransactions([]);
+    setComplaints([]);
+    setTab("home");
+    setNotice("Signed out.");
+  };
+
+  const adjustQuantity = (key: ProductKey, delta: number) => {
+    setQuantities((prev) => {
+      const current = prev[key];
+      if (key === "egg") {
+        if (current === 0 && delta > 0) return { ...prev, egg: MIN_EGGS };
+        const next = current + delta;
+        if (next > 0 && next < MIN_EGGS) return { ...prev, egg: delta < 0 ? 0 : MIN_EGGS };
+        return { ...prev, egg: Math.max(0, Math.min(360, next)) };
+      }
+      const max = key === "water" ? 30 : 60;
+      return { ...prev, [key]: Math.max(0, Math.min(max, current + delta)) };
+    });
+  };
+
+  const bottleDepositPaise =
+    quantities.water > 0 && !emptyBottlesToReturn ? quantities.water * BOTTLE_DEPOSIT_PAISE : 0;
+
+  const orderTotalPaise =
+    quantities.egg * catalog.egg.unitPricePaise +
+    quantities.water * catalog.water.unitPricePaise +
+    (catalog.milk.enabled ? quantities.milk * catalog.milk.unitPricePaise : 0) +
+    (catalog.curd.enabled ? quantities.curd * catalog.curd.unitPricePaise : 0) +
+    bottleDepositPaise;
+
+  const canPlaceOrder =
+    quantities.egg >= MIN_EGGS &&
+    Boolean(activeAddress && activeAddress.latitude !== null && activeAddress.longitude !== null) &&
+    Boolean(deliveryCheck?.deliverable) &&
+    !placingOrder;
+
+  const handlePlaceOrder = async () => {
+    setError("");
+    setNotice("");
+    if (!customer) {
+      setAuthModalOpen(true);
+      return;
+    }
+    if (!activeAddress || activeAddress.latitude === null || activeAddress.longitude === null) {
+      openAddressModal(activeAddress);
+      return;
+    }
+    if (quantities.egg < MIN_EGGS) {
+      setError(`Minimum order is ${MIN_EGGS} fresh eggs.`);
+      return;
+    }
+    if (!deliveryCheck?.deliverable) {
+      setError(deliveryCheck?.message || "We're not delivering here yet.");
+      return;
+    }
+
+    setPlacingOrder(true);
+    try {
+      const res = await fetchJson<{ ok: true; order: { id: string; deliveryZoneName?: string } }>("/api/native/orders", {
+        method: "POST",
+        body: JSON.stringify({
+          addressId: activeAddress.id,
+          eggQuantity: quantities.egg,
+          waterCanQuantity: quantities.water,
+          milkQuantity: catalog.milk.enabled ? quantities.milk : 0,
+          curdQuantity: catalog.curd.enabled ? quantities.curd : 0,
+          emptyBottlesToReturn,
+          deliveryInstructions: orderInstructions.trim(),
+          paymentMethod: "cash_on_delivery",
+        }),
+      });
+      setQuantities({ egg: 0, water: 0, milk: 0, curd: 0 });
+      await loadCustomerAccountData();
+      setTab("activity");
+      setNotice(`Order ${res.order.id} placed${res.order.deliveryZoneName ? ` for ${res.order.deliveryZoneName}` : ""}. Pay cash on delivery.`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not place order.");
+    } finally {
+      setPlacingOrder(false);
+    }
+  };
+
+  const handleSubmitComplaint = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!customer) {
+      setAuthModalOpen(true);
+      return;
+    }
+    if (complaintText.trim().length < 5) {
+      setError("Describe your issue in at least 5 characters.");
+      return;
+    }
+    setSubmittingComplaint(true);
+    setError("");
+    try {
+      await fetchJson("/api/native/complaints", {
+        method: "POST",
+        body: JSON.stringify({ message: complaintText.trim() }),
+      });
+      setComplaintText("");
+      await loadCustomerAccountData();
+      setNotice("Support ticket submitted.");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not submit support ticket.");
+    } finally {
+      setSubmittingComplaint(false);
+    }
+  };
 
   const filteredOrders = useMemo(() => {
     if (orderFilter === "active") {
-      return data.orders.filter(
-        (o) => !["delivered", "cancelled", "rejected"].includes(o.status),
-      );
+      return orders.filter((o) => !["delivered", "cancelled", "rejected"].includes(o.status));
     }
     if (orderFilter === "completed") {
-      return data.orders.filter((o) =>
-        ["delivered", "cancelled", "rejected"].includes(o.status),
-      );
+      return orders.filter((o) => ["delivered", "cancelled", "rejected"].includes(o.status));
     }
-    return data.orders;
-  }, [data.orders, orderFilter]);
-
-  const setQuantity = (product: ProductKey, quantity: number) => {
-    setData((current) => ({
-      ...current,
-      quantities: {
-        ...current.quantities,
-        [product]: Math.max(0, Math.min(999, Math.floor(quantity))),
-      },
-    }));
-  };
-
-  // Locally simulated OTP request (no SMS or backend calls in visual preview)
-  const sendOtp = () => {
-    const digits = phoneInput.replace(/\D/g, "");
-    if (digits.length !== 10) {
-      setLoginError("Enter a valid 10-digit Indian mobile number.");
-      return;
-    }
-    if (nameInput.trim().length < 2) {
-      setLoginError("Enter your name to continue.");
-      return;
-    }
-    setPhoneInput(digits);
-    setLoginError("");
-    setAuthBusy(true);
-    window.setTimeout(() => {
-      setOtpInput("");
-      setOtpSent(true);
-      setResendIn(30);
-      setAuthBusy(false);
-    }, 200);
-  };
-
-  // Locally simulated OTP verification
-  const verifyOtp = (overrideCode?: string) => {
-    const code = (overrideCode ?? otpInput).trim();
-    if (code.length !== 6) {
-      setLoginError("Enter the 6-digit demo OTP (use 123456).");
-      return;
-    }
-    if (code !== DEMO_OTP_CODE) {
-      setLoginError(
-        `Preview mode accepts demo OTP ${DEMO_OTP_CODE} without sending an SMS.`,
-      );
-      return;
-    }
-    if (nameInput.trim().length < 2) {
-      setLoginError("Enter your name to continue.");
-      return;
-    }
-    setLoginError("");
-    setAuthBusy(true);
-    window.setTimeout(() => {
-      setData((current) => ({
-        ...current,
-        profile: {
-          name: nameInput.trim(),
-          phone: phoneInput.replace(/\D/g, ""),
-          verified: true,
-        },
-      }));
-      setOtpSent(false);
-      setOtpInput("");
-      setAuthBusy(false);
-    }, 200);
-  };
-
-  const logout = () => {
-    setData((current) => ({
-      ...current,
-      profile: { ...current.profile, verified: false },
-    }));
-    setOtpSent(false);
-    setOtpInput("");
-    setResendIn(0);
-    setLoginError("");
-    setTab("home");
-  };
-
-  const resetPreviewData = () => {
-    const seeded = createMockPreviewData();
-    setData(seeded);
-    setNameInput(seeded.profile.name);
-    setPhoneInput(seeded.profile.phone);
-    setAddressEditorOpen(false);
-    setEditingAddressId(null);
-    setNotice("Mock preview data restored to initial sample state.");
-  };
-
-  const openNewAddressForm = () => {
-    setEditingAddressId(null);
-    setAddressForm({
-      type: "Home",
-      label: "Home",
-      recipient: data.profile.name,
-      line1: "",
-      line2: "",
-      city: "Chennai",
-      pincode: "",
-      landmark: "",
-    });
-    setAddressEditorOpen(true);
-  };
-
-  const openEditAddressForm = (address: Address) => {
-    const addrType = inferAddressType(address.label, address.type);
-    setEditingAddressId(address.id);
-    setAddressForm({
-      type: addrType,
-      label: address.label,
-      recipient: address.recipient,
-      line1: address.line1,
-      line2: address.line2,
-      city: address.city,
-      pincode: address.pincode,
-      landmark: address.landmark,
-    });
-    setAddressEditorOpen(true);
-  };
-
-  const saveAddress = () => {
-    if (!editingAddressId && data.addresses.length >= 4) {
-      setNotice("You can save up to 4 addresses.");
-      return;
-    }
-    if (
-      !addressForm.label.trim() ||
-      !addressForm.recipient.trim() ||
-      !addressForm.line1.trim() ||
-      !addressForm.city.trim() ||
-      !/^\d{6}$/.test(addressForm.pincode)
-    ) {
-      setNotice(
-        "Enter the address type/label, recipient, street address, city, and valid 6-digit pincode.",
-      );
-      return;
-    }
-    const cleanAddress: Address = {
-      ...addressForm,
-      type: addressForm.type ?? inferAddressType(addressForm.label),
-      label: addressForm.label.trim(),
-      recipient: addressForm.recipient.trim(),
-      line1: addressForm.line1.trim(),
-      line2: addressForm.line2.trim(),
-      city: addressForm.city.trim(),
-      landmark: addressForm.landmark.trim(),
-      id: editingAddressId ?? newId("ADDR"),
-    };
-    setData((current) => {
-      const exists = current.addresses.some((a) => a.id === cleanAddress.id);
-      const nextAddresses = exists
-        ? current.addresses.map((a) =>
-            a.id === cleanAddress.id ? cleanAddress : a,
-          )
-        : [...current.addresses, cleanAddress];
-      return {
-        ...current,
-        addresses: nextAddresses,
-        activeAddressId: cleanAddress.id,
-      };
-    });
-    setEditingAddressId(null);
-    setAddressEditorOpen(false);
-    setAddressPickerOpen(false);
-    setNotice(
-      editingAddressId ? "Delivery address updated." : "Delivery address saved.",
-    );
-  };
-
-  const placeOrder = () => {
-    if (!activeAddress) {
-      setTab("profile");
-      openNewAddressForm();
-      setNotice("Add a delivery address before placing an order.");
-      return;
-    }
-    if (selectedCount === 0) {
-      setNotice("Choose a quantity for at least one product.");
-      return;
-    }
-    const lines = (Object.keys(data.quantities) as ProductKey[])
-      .filter((key) => data.quantities[key] > 0)
-      .map((key) => ({
-        product: key,
-        name: PRODUCT_NAMES[key],
-        quantity: data.quantities[key],
-      }));
-    const order: CustomerOrder = {
-      id: newId("SE"),
-      createdAt: new Date().toISOString(),
-      status: "placed",
-      lines,
-      totalPaise: knownTotal,
-      deliveryOtp: String(Math.floor(100000 + Math.random() * 900000)),
-      address: activeAddress,
-      awaitingQuote: hasUnpriced,
-    };
-    setData((current) => ({
-      ...current,
-      orders: [order, ...current.orders],
-      quantities: { egg: 0, water: 0, milk: 0, curd: 0 },
-      noEmptyBottles: false,
-    }));
-    setOrderFilter("all");
-    setTab("activity");
-    setNotice(
-      hasUnpriced
-        ? "Mock order request placed. Milk / curd prices will be confirmed in production."
-        : "Mock order placed locally for visual preview.",
-    );
-  };
-
-  const submitComplaint = () => {
-    const note = complaintText.trim();
-    if (note.length < 8) {
-      setNotice("Please describe the issue in a little more detail.");
-      return;
-    }
-    const item: Complaint = {
-      id: newId("SE-C"),
-      message: note,
-      createdAt: new Date().toISOString(),
-    };
-    setData((current) => ({
-      ...current,
-      complaints: [item, ...current.complaints],
-    }));
-    setComplaintText("");
-    setNotice("Mock complaint ticket saved locally as " + item.id + ".");
-  };
-
-  const submitPartner = () => {
-    if (
-      !partnerForm.name.trim() ||
-      partnerForm.phone.replace(/\D/g, "").length !== 10 ||
-      !partnerForm.area.trim()
-    ) {
-      setNotice("Enter your name, 10-digit phone number, and area.");
-      return;
-    }
-    setData((current) => ({
-      ...current,
-      partnerRequests: [partnerForm, ...current.partnerRequests],
-    }));
-    setPartnerOpen(false);
-    setPartnerForm({ name: "", phone: "", area: "", note: "" });
-    setNotice(
-      "Partnership enquiry saved locally in preview mode (no external message sent).",
-    );
-  };
-
-  const copyDeliveryOtp = (orderId: string, otp: string) => {
-    if (typeof navigator !== "undefined" && navigator.clipboard) {
-      void navigator.clipboard.writeText(otp).catch(() => undefined);
-    }
-    setCopiedOtpOrderId(orderId);
-    window.setTimeout(() => {
-      setCopiedOtpOrderId((current) => (current === orderId ? null : current));
-    }, 1800);
-  };
-
-  if (!hydrated) {
-    return (
-      <div className="grid min-h-screen place-items-center bg-customer">
-        <div className="text-sm font-medium text-brand-dark">
-          Spencer's Enterprises
-        </div>
-      </div>
-    );
-  }
-
-  if (!data.profile.verified) {
-    return (
-      <main className="flex min-h-screen items-center justify-center bg-customer px-4 py-10">
-        <section className="w-full max-w-md rounded-3xl border border-customer-line bg-white p-6 shadow-card sm:p-8">
-          <div className="mb-6 flex items-center gap-3.5">
-            <BrandMark />
-            <div>
-              <p className="text-xs font-bold tracking-[0.14em] text-brand">
-                SPENCERS
-              </p>
-              <h1 className="font-display text-xl font-semibold text-customer-ink">
-                Enterprises
-              </h1>
-              <p className="text-xs text-customer-muted">
-                Deliver your Home Needs
-              </p>
-            </div>
-          </div>
-
-          <div className="mb-6 rounded-2xl bg-brand-dark p-5 text-white">
-            <p className="text-xs font-medium text-sky-200">
-              Visual Preview · Simulated OTP Sign-In
-            </p>
-            <h2 className="mt-2 font-display text-2xl font-semibold">
-              Welcome home.
-            </h2>
-            <p className="mt-1.5 text-sm leading-relaxed text-sky-100">
-              Sign in with any 10-digit mobile number to preview the ordering
-              experience. No SMS is sent.
-            </p>
-          </div>
-
-          {!otpSent ? (
-            <div className="space-y-4">
-              <Field
-                label="Your name"
-                value={nameInput}
-                onChange={setNameInput}
-                placeholder="Enter your name"
-              />
-              <Field
-                label="Mobile number"
-                value={phoneInput}
-                onChange={(value) =>
-                  setPhoneInput(value.replace(/\D/g, "").slice(0, 10))
-                }
-                type="tel"
-                maxLength={10}
-                placeholder="10-digit mobile number"
-              />
-              <button
-                type="button"
-                disabled={
-                  authBusy ||
-                  phoneInput.replace(/\D/g, "").length !== 10 ||
-                  nameInput.trim().length < 2
-                }
-                onClick={sendOtp}
-                className="press flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-brand px-4 text-sm font-semibold text-white transition hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-45"
-              >
-                {authBusy ? "Preparing demo OTP..." : "Send mock OTP"}
-                <ArrowRight size={16} />
-              </button>
-              <button
-                type="button"
-                onClick={resetPreviewData}
-                className="flex min-h-11 w-full items-center justify-center rounded-xl border border-customer-line text-xs font-semibold text-brand-dark hover:bg-customer"
-              >
-                Continue directly with demo customer
-              </button>
-            </div>
-          ) : (
-            <div className="space-y-4">
-              <p className="text-sm leading-relaxed text-customer-muted">
-                Simulated verification for{" "}
-                <strong className="text-customer-ink">+91 {phoneInput}</strong>.
-                Enter demo code{" "}
-                <strong className="font-mono text-brand-dark">
-                  {DEMO_OTP_CODE}
-                </strong>{" "}
-                below.
-              </p>
-              <Field
-                label="One-time password (simulated)"
-                value={otpInput}
-                onChange={(value) =>
-                  setOtpInput(value.replace(/\D/g, "").slice(0, 6))
-                }
-                type="text"
-                maxLength={6}
-                placeholder={DEMO_OTP_CODE}
-              />
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOtpInput(DEMO_OTP_CODE);
-                    verifyOtp(DEMO_OTP_CODE);
-                  }}
-                  className="min-h-12 rounded-xl border border-brand/30 bg-brand-pale px-3.5 text-xs font-semibold text-brand-dark hover:bg-brand-pale/80"
-                >
-                  Fill {DEMO_OTP_CODE}
-                </button>
-                <button
-                  type="button"
-                  disabled={authBusy || otpInput.length !== 6}
-                  onClick={() => verifyOtp()}
-                  className="press flex min-h-12 flex-1 items-center justify-center rounded-xl bg-brand px-4 text-sm font-semibold text-white transition hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-45"
-                >
-                  {authBusy ? "Verifying..." : "Verify & continue"}
-                </button>
-              </div>
-              <div className="flex items-center justify-between gap-3 text-sm">
-                <button
-                  type="button"
-                  onClick={() => {
-                    setOtpSent(false);
-                    setOtpInput("");
-                    setResendIn(0);
-                  }}
-                  className="min-h-11 py-2 font-medium text-brand hover:underline"
-                >
-                  Change mobile number
-                </button>
-                <button
-                  type="button"
-                  disabled={authBusy || resendIn > 0}
-                  onClick={sendOtp}
-                  className="min-h-11 py-2 font-medium text-brand hover:underline disabled:text-customer-muted disabled:no-underline"
-                >
-                  {resendIn > 0 ? `Resend in ${resendIn}s` : "Resend mock OTP"}
-                </button>
-              </div>
-            </div>
-          )}
-
-          {loginError ? (
-            <p
-              role="alert"
-              className="mt-4 rounded-xl bg-red-50 px-3.5 py-2.5 text-xs font-medium text-red-700"
-            >
-              {loginError}
-            </p>
-          ) : null}
-
-          <div className="mt-6 flex items-center justify-center gap-2 border-t border-customer-line pt-4 text-xs text-customer-muted">
-            <ShieldCheck size={14} className="shrink-0 text-brand" />
-            <span>Local UI preview only — no real SMS or backend session</span>
-          </div>
-        </section>
-      </main>
-    );
-  }
-
-  if (data.addresses.length === 0) {
-    return (
-      <main className="min-h-screen bg-customer px-4 py-8">
-        <div className="mx-auto max-w-lg">
-          <div className="flex items-center gap-3">
-            <BrandMark />
-            <div>
-              <h1 className="font-display text-2xl font-semibold text-customer-ink">
-                Add your delivery address
-              </h1>
-              <p className="mt-1 text-sm text-customer-muted">
-                Save your first address to start ordering.
-              </p>
-            </div>
-          </div>
-          <AddressForm
-            form={addressForm}
-            setForm={setAddressForm}
-            onSave={saveAddress}
-            isEditing={false}
-          />
-          {notice ? (
-            <p className="mt-3 text-sm font-medium text-brand-dark">{notice}</p>
-          ) : null}
-        </div>
-      </main>
-    );
-  }
-
-  if (!activeAddress) return null;
-
-  const navItems: { id: Tab; label: string }[] = [
-    { id: "home", label: "Order" },
-    { id: "activity", label: activeOrders.length > 0 ? `Status (${activeOrders.length})` : "Status" },
-    { id: "wallet", label: "Wallet" },
-    { id: "profile", label: "Profile" },
-  ];
+    return orders;
+  }, [orders, orderFilter]);
 
   return (
-    <div className="min-h-screen bg-customer pb-24 text-customer-ink md:pb-12">
-      {/* Slim Prototype Disclosure Bar */}
-      <div className="border-b border-customer-line bg-brand-pale/70 px-4 py-1.5 text-center text-xs text-brand-dark">
-        Visual UI/UX Prototype · Using local mock customer data, addresses, orders &amp; simulated OTP (no live APIs)
-      </div>
+    <div className="min-h-screen bg-customer text-customer-ink pb-24">
+      <header className="sticky top-0 z-20 border-b border-customer-line bg-white/95 backdrop-blur">
+        <div className="mx-auto flex max-w-3xl items-center justify-between gap-3 px-4 py-3">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-brand-dark text-white">
+              <Egg size={20} />
+            </div>
+            <div className="min-w-0">
+              <p className="text-[10px] font-bold uppercase tracking-[0.18em] text-brand">
+                Spencer&apos;s Enterprises
+              </p>
+              <button
+                type="button"
+                onClick={() => openAddressModal(activeAddress)}
+                className="flex max-w-full items-center gap-1.5 text-left text-sm font-bold text-customer-ink hover:text-brand"
+              >
+                <MapPin size={14} className="shrink-0 text-brand" />
+                <span className="truncate">
+                  {activeAddress
+                    ? `${activeAddress.label} · ${activeAddress.street}, ${activeAddress.area}`
+                    : guestLocation
+                      ? `Pinned · ${guestLocation.label || `${guestLocation.coords.latitude.toFixed(4)}, ${guestLocation.coords.longitude.toFixed(4)}`}`
+                      : "Set delivery pin on map"}
+                </span>
+                <ChevronRight size={14} className="shrink-0 text-customer-muted" />
+              </button>
+            </div>
+          </div>
 
-      {/* 3-Zone Top Bar */}
-      <header className="sticky top-0 z-30 border-b border-customer-line bg-white/95 backdrop-blur-md">
-        <div className="mx-auto flex h-16 max-w-5xl items-center justify-between gap-8 px-4 sm:px-6">
-          {/* Zone 1: Brand Wordmark */}
-          <button
-            type="button"
-            onClick={() => setTab("home")}
-            className="flex shrink-0 items-center gap-2.5 text-left whitespace-nowrap"
-          >
-            <BrandMark small />
-            <span className="font-display text-lg font-semibold tracking-tight text-customer-ink">
-              Spencer's
-            </span>
-          </button>
-
-          {/* Zone 2: Clean Desktop Text Nav Links */}
-          <nav
-            className="hidden items-center gap-7 md:flex"
-            aria-label="Primary navigation"
-          >
-            {navItems.map(({ id, label }) => {
-              const isActive = tab === id;
-              return (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setTab(id)}
-                  className={
-                    "relative min-h-11 whitespace-nowrap shrink-0 px-1 text-sm font-medium transition-colors " +
-                    (isActive
-                      ? "font-semibold text-brand-dark"
-                      : "text-customer-muted hover:text-customer-ink")
-                  }
-                >
-                  {label}
-                  {isActive ? (
-                    <span className="absolute inset-x-0 -bottom-[11px] h-0.5 bg-brand" />
-                  ) : null}
-                </button>
-              );
-            })}
-          </nav>
-
-          {/* Zone 3: Primary Contextual Action */}
-          <div className="flex shrink-0 items-center gap-3">
-            <button
-              type="button"
-              onClick={() => {
-                setTab("home");
-                setAddressPickerOpen((v) => !v);
-              }}
-              className="flex min-h-10 max-w-[180px] items-center gap-2 rounded-xl border border-customer-line bg-customer/60 px-3 text-xs font-medium text-customer-ink transition hover:border-brand/40 sm:max-w-[220px]"
-            >
-              <MapPin size={14} className="shrink-0 text-brand" />
-              <span className="truncate whitespace-nowrap">
-                {activeAddress.label} · {activeAddress.pincode}
-              </span>
-              <ChevronDown size={14} className="shrink-0 text-customer-muted" />
-            </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {customer ? (
+              <button
+                type="button"
+                onClick={() => setTab("profile")}
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-customer-line bg-customer px-3 text-xs font-bold text-customer-ink"
+              >
+                <UserRound size={14} className="text-brand" />
+                <span className="hidden sm:inline">{customer.name}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={() => {
+                  setAuthError("");
+                  setAuthModalOpen(true);
+                }}
+                className="inline-flex min-h-10 items-center gap-1.5 rounded-xl bg-brand-dark px-3.5 text-xs font-bold text-white"
+              >
+                Sign in
+              </button>
+            )}
           </div>
         </div>
       </header>
 
-      <main className="mx-auto max-w-5xl px-4 pt-6 sm:px-6">
+      <main className="mx-auto flex max-w-3xl flex-col gap-4 px-4 py-4">
+        {error ? (
+          <div role="alert" className="flex items-start gap-2 rounded-2xl border border-rose-200 bg-rose-50 p-3.5 text-sm text-rose-800">
+            <AlertCircle size={17} className="mt-0.5 shrink-0" />
+            <span className="flex-1">{error}</span>
+            <button type="button" onClick={() => setError("")} aria-label="Dismiss error">
+              <X size={16} />
+            </button>
+          </div>
+        ) : null}
+
         {notice ? (
-          <div
-            role="status"
-            className="mb-5 flex items-center justify-between gap-3 rounded-2xl border border-brand/25 bg-brand-pale px-4 py-3 text-sm text-brand-dark"
-          >
-            <span>{notice}</span>
-            <button
-              type="button"
-              onClick={() => setNotice("")}
-              aria-label="Dismiss message"
-              className="grid h-8 w-8 shrink-0 place-items-center rounded-lg hover:bg-white/60"
-            >
+          <div role="status" className="flex items-center gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 p-3.5 text-sm text-emerald-800">
+            <Check size={16} className="shrink-0" />
+            <span className="flex-1">{notice}</span>
+            <button type="button" onClick={() => setNotice("")} aria-label="Dismiss notice">
               <X size={16} />
             </button>
           </div>
         ) : null}
 
         {tab === "home" ? (
-          <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_360px] lg:items-start">
-            {/* Left / Main Storefront Column */}
-            <div className="space-y-6">
-              {/* Hero Card */}
-              <section className="overflow-hidden rounded-3xl bg-brand-dark p-6 text-white shadow-card sm:p-7">
-                <div className="flex flex-col justify-between gap-5 sm:flex-row sm:items-center">
-                  <div className="max-w-md">
-                    <p className="text-xs font-medium text-sky-200">
-                      Spencer's Enterprises · Chennai Local Delivery
-                    </p>
-                    <h1 className="mt-2 font-display text-3xl font-semibold leading-tight text-white">
-                      Deliver your Home Needs
-                    </h1>
-                    <p className="mt-2 text-sm leading-relaxed text-sky-100">
-                      Fresh eggs, 20L drinking water cans, milk and curd — simple
-                      everyday ordering to your doorstep.
-                    </p>
-                  </div>
-                  <div className="hidden sm:block">
-                    <BrandMark />
-                  </div>
+          <>
+            {/* Live Serviceability Card */}
+            <section className="rounded-3xl border border-customer-line bg-white p-4 shadow-sm">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1">
+                  <p className="text-xs font-bold uppercase tracking-wider text-brand">
+                    Map-verified doorstep delivery
+                  </p>
+                  <h1 className="font-display text-2xl font-semibold text-customer-ink sm:text-3xl">
+                    Fresh eggs, water cans &amp; dairy
+                  </h1>
                 </div>
-              </section>
-
-              {/* Active Delivery Address Selector */}
-              <section className="rounded-2xl border border-customer-line bg-white p-4">
-                <div className="flex items-center justify-between gap-3">
-                  <button
-                    type="button"
-                    onClick={() => setAddressPickerOpen((v) => !v)}
-                    className="flex min-h-11 min-w-0 flex-1 items-center gap-3 text-left"
-                  >
-                    <div className="grid h-10 w-10 shrink-0 place-items-center rounded-xl bg-brand-pale text-brand">
-                      <MapPin size={18} />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs font-medium text-customer-muted">
-                        Delivering to ·{" "}
-                        <span className="font-semibold text-brand-dark">
-                          {activeAddress.label}
-                        </span>
-                      </p>
-                      <p className="truncate text-sm font-medium text-customer-ink">
-                        {activeAddress.line1}
-                        {activeAddress.line2 ? `, ${activeAddress.line2}` : ""},{" "}
-                        {activeAddress.city} – {activeAddress.pincode}
-                      </p>
-                    </div>
-                    <ChevronDown
-                      size={18}
-                      className={
-                        "shrink-0 text-customer-muted transition-transform " +
-                        (addressPickerOpen ? "rotate-180" : "")
-                      }
-                    />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setTab("profile");
-                      openNewAddressForm();
-                    }}
-                    className="min-h-10 shrink-0 rounded-xl border border-customer-line px-3 text-xs font-semibold text-brand-dark hover:bg-brand-pale/60"
-                  >
-                    Manage
-                  </button>
-                </div>
-
-                {addressPickerOpen ? (
-                  <div className="mt-3 space-y-2 border-t border-customer-line pt-3">
-                    {data.addresses.map((addr) => {
-                      const selected = addr.id === activeAddress.id;
-                      const addrType = inferAddressType(addr.label, addr.type);
-                      const TypeIcon =
-                        ADDRESS_TYPES.find((t) => t.id === addrType)?.icon ??
-                        MapPin;
-                      return (
-                        <button
-                          key={addr.id}
-                          type="button"
-                          onClick={() => {
-                            setData((s) => ({
-                              ...s,
-                              activeAddressId: addr.id,
-                            }));
-                            setAddressPickerOpen(false);
-                          }}
-                          className={
-                            "flex min-h-12 w-full items-center gap-3 rounded-xl border px-3.5 py-2.5 text-left transition-colors " +
-                            (selected
-                              ? "border-brand bg-brand-pale/60"
-                              : "border-customer-line bg-white hover:bg-customer")
-                          }
-                        >
-                          <TypeIcon
-                            size={16}
-                            className={
-                              selected ? "text-brand" : "text-customer-muted"
-                            }
-                          />
-                          <div className="min-w-0 flex-1">
-                            <p className="text-sm font-semibold text-customer-ink">
-                              {addr.label}
-                              {addrType !== addr.label ? ` · ${addrType}` : ""}
-                            </p>
-                            <p className="truncate text-xs text-customer-muted">
-                              {addr.recipient} · {addr.line1}, {addr.city} –{" "}
-                              {addr.pincode}
-                            </p>
-                          </div>
-                          {selected ? (
-                            <Check size={16} className="shrink-0 text-brand" />
-                          ) : null}
-                        </button>
-                      );
-                    })}
-                    {data.addresses.length < 4 ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAddressPickerOpen(false);
-                          setTab("profile");
-                          openNewAddressForm();
-                        }}
-                        className="flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-dashed border-brand/40 text-xs font-semibold text-brand hover:bg-brand-pale/40"
-                      >
-                        <Plus size={15} />
-                        Add a new address
-                      </button>
-                    ) : null}
-                  </div>
-                ) : null}
-              </section>
-
-              {/* Latest Active Order Shortcut */}
-              {latestOrder &&
-              !["delivered", "cancelled", "rejected"].includes(
-                latestOrder.status,
-              ) ? (
                 <button
                   type="button"
-                  onClick={() => setTab("activity")}
-                  className="flex w-full items-center justify-between gap-4 rounded-2xl border border-brand/25 bg-brand-pale/70 p-4 text-left transition hover:bg-brand-pale"
+                  onClick={() => openAddressModal(activeAddress)}
+                  className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-customer-line bg-customer px-3 text-xs font-bold text-brand-dark hover:bg-brand-pale/60"
                 >
-                  <div className="min-w-0">
-                    <p className="text-xs font-medium text-brand-dark">
-                      Active order · {latestOrder.id}
-                    </p>
-                    <p className="mt-1 text-sm font-semibold text-customer-ink">
-                      {STATUS[latestOrder.status]}
-                      {latestOrder.status === "out_for_delivery"
-                        ? ` · Delivery OTP ${latestOrder.deliveryOtp}`
-                        : ""}
-                    </p>
-                  </div>
-                  <span className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-brand-dark">
-                    Track <ChevronRight size={16} />
-                  </span>
+                  <MapPin size={14} className="text-brand" />
+                  {activeAddress ? "Change location" : "Pin on map"}
                 </button>
-              ) : null}
+              </div>
 
-              {/* Product Listings */}
-              <section>
-                <div className="mb-4 flex items-baseline justify-between gap-3">
-                  <div>
-                    <h2 className="font-display text-2xl font-semibold text-customer-ink">
-                      Products Available
-                    </h2>
-                    <p className="mt-1 text-sm text-customer-muted">
-                      Adjust quantities or pick a quick egg pack below
-                    </p>
-                  </div>
-                  {selectedCount > 0 ? (
-                    <span className="text-xs font-semibold tabular-nums text-brand-dark">
-                      {selectedCount} {selectedCount === 1 ? "item" : "items"}{" "}
-                      selected
-                    </span>
-                  ) : null}
-                </div>
-
-                <div className="space-y-3.5">
-                  <ProductCard
-                    product="egg"
-                    quantity={data.quantities.egg}
-                    setQuantity={(n) => setQuantity("egg", n)}
-                    noEmptyBottles={data.noEmptyBottles}
-                    setNoEmptyBottles={(v) =>
-                      setData((s) => ({ ...s, noEmptyBottles: v }))
-                    }
-                  />
-                  <ProductCard
-                    product="water"
-                    quantity={data.quantities.water}
-                    setQuantity={(n) => setQuantity("water", n)}
-                    noEmptyBottles={data.noEmptyBottles}
-                    setNoEmptyBottles={(v) =>
-                      setData((s) => ({ ...s, noEmptyBottles: v }))
-                    }
-                  />
-                  <ProductCard
-                    product="milk"
-                    quantity={data.quantities.milk}
-                    setQuantity={(n) => setQuantity("milk", n)}
-                    noEmptyBottles={data.noEmptyBottles}
-                    setNoEmptyBottles={() => undefined}
-                  />
-                  <ProductCard
-                    product="curd"
-                    quantity={data.quantities.curd}
-                    setQuantity={(n) => setQuantity("curd", n)}
-                    noEmptyBottles={data.noEmptyBottles}
-                    setNoEmptyBottles={() => undefined}
-                  />
-                </div>
-              </section>
-
-              {/* Partner Callout */}
-              <button
-                type="button"
-                onClick={() => setPartnerOpen(true)}
-                className="flex min-h-16 w-full items-center gap-3.5 rounded-2xl border border-customer-line bg-white p-4 text-left transition hover:border-brand/35"
-              >
-                <div className="grid h-11 w-11 shrink-0 place-items-center rounded-xl bg-brand-pale text-brand">
-                  <Handshake size={22} />
-                </div>
-                <span className="min-w-0 flex-1">
-                  <strong className="block text-sm font-semibold text-customer-ink">
-                    Partner with us
-                  </strong>
-                  <span className="mt-0.5 block text-xs text-customer-muted">
-                    Interested in supplying or distributing with Spencer's
-                    Enterprises?
-                  </span>
-                </span>
-                <ArrowRight size={17} className="shrink-0 text-brand" />
-              </button>
-            </div>
-
-            {/* Right / Sticky Order Summary Column */}
-            <aside className="lg:sticky lg:top-24">
-              <section className="rounded-3xl border border-customer-line bg-white p-5 shadow-card sm:p-6">
-                <div className="flex items-center justify-between gap-3">
-                  <h2 className="font-display text-xl font-semibold text-customer-ink">
-                    Order summary
-                  </h2>
-                  {selectedCount > 0 ? (
+              {customer && addresses.length > 0 ? (
+                <div className="mt-3 flex gap-2 overflow-x-auto pb-1">
+                  {addresses.map((addr) => {
+                    const selected = activeAddress?.id === addr.id;
+                    return (
+                      <button
+                        key={addr.id}
+                        type="button"
+                        onClick={() => void handleSetDefaultAddress(addr.id)}
+                        className={`shrink-0 rounded-xl border px-3 py-2 text-left text-xs transition ${
+                          selected
+                            ? "border-brand bg-brand-pale/70 text-brand-dark"
+                            : "border-customer-line bg-white text-customer-ink hover:bg-slate-50"
+                        }`}
+                      >
+                        <p className="font-bold">{addr.label}</p>
+                        <p className="max-w-[160px] truncate text-[11px] text-customer-muted">
+                          {addr.street}, {addr.area}
+                        </p>
+                      </button>
+                    );
+                  })}
+                  {addresses.length < 4 ? (
                     <button
                       type="button"
-                      onClick={() =>
-                        setData((s) => ({
-                          ...s,
-                          quantities: { egg: 0, water: 0, milk: 0, curd: 0 },
-                          noEmptyBottles: false,
-                        }))
-                      }
-                      className="text-xs font-medium text-customer-muted hover:text-customer-ink"
+                      onClick={() => openAddressModal(null)}
+                      className="shrink-0 rounded-xl border border-dashed border-customer-line px-3 py-2 text-xs font-bold text-brand"
                     >
-                      Clear all
+                      + Add address
                     </button>
                   ) : null}
                 </div>
+              ) : null}
 
-                <div className="mt-4 space-y-3 text-sm">
-                  {data.quantities.egg > 0 ? (
-                    <PriceRow
-                      label="Fresh Egg"
-                      detail={`₹7 × ${data.quantities.egg} ${data.quantities.egg === 1 ? "egg" : "eggs"}`}
-                      value={data.quantities.egg * PRICE.egg}
-                    />
-                  ) : null}
-                  {data.quantities.water > 0 ? (
-                    <PriceRow
-                      label="Water Can"
-                      detail={`₹30 × ${data.quantities.water} ${data.quantities.water === 1 ? "can" : "cans"}`}
-                      value={data.quantities.water * PRICE.water}
-                    />
-                  ) : null}
-                  {waterDeposit > 0 ? (
-                    <PriceRow
-                      label="Bottle deposit"
-                      detail={`₹150 × ${data.quantities.water} ${data.quantities.water === 1 ? "bottle" : "bottles"}`}
-                      value={waterDeposit}
-                    />
-                  ) : null}
-                  {data.quantities.milk > 0 ? (
-                    <PriceRow
-                      label="Milk"
-                      detail={`${data.quantities.milk} ${data.quantities.milk === 1 ? "unit" : "units"} · price to be confirmed`}
-                      value={0}
-                    />
-                  ) : null}
-                  {data.quantities.curd > 0 ? (
-                    <PriceRow
-                      label="Curd"
-                      detail={`${data.quantities.curd} ${data.quantities.curd === 1 ? "unit" : "units"} · price to be confirmed`}
-                      value={0}
-                    />
-                  ) : null}
-                  {selectedCount === 0 ? (
-                    <p className="rounded-xl bg-customer/70 px-3.5 py-4 text-center text-xs leading-relaxed text-customer-muted">
-                      Select eggs, water cans, milk, or curd to see your itemized
-                      total here.
-                    </p>
-                  ) : null}
-                  <div className="border-t border-customer-line pt-3.5">
-                    <PriceRow
-                      label="Total"
-                      detail={
-                        hasUnpriced
-                          ? "Excludes items awaiting price confirmation"
-                          : "Order total"
-                      }
-                      value={knownTotal}
-                    />
+              <div className="mt-3">
+                {!activeCoords ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                    <span>
+                      Pin your doorstep on the map to verify live delivery coverage before placing an order.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => openAddressModal(activeAddress)}
+                      className="rounded-lg bg-amber-900 px-3 py-1.5 font-bold text-white"
+                    >
+                      Open map
+                    </button>
+                  </div>
+                ) : checkingDelivery ? (
+                  <div className="flex items-center gap-2 rounded-2xl border border-customer-line bg-customer p-3 text-xs font-medium text-customer-muted">
+                    <RefreshCw size={14} className="animate-spin text-brand" />
+                    Checking delivery coverage for your pinned coordinates...
+                  </div>
+                ) : deliveryCheck?.deliverable ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-900">
+                    <div className="flex items-center gap-2">
+                      <Check size={16} className="shrink-0 text-emerald-700" />
+                      <span>
+                        <strong>Delivery available</strong>
+                        {deliveryCheck.zoneName ? ` · ${deliveryCheck.zoneName}` : ""}
+                        {deliveryCheck.distanceMeters !== null ? ` (${formatDistance(deliveryCheck.distanceMeters)})` : ""}
+                      </span>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-900">
+                    <div className="flex items-center gap-2">
+                      <AlertCircle size={16} className="shrink-0 text-rose-700" />
+                      <span>
+                        <strong>{deliveryCheck?.message || "We're not delivering here yet."}</strong>
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => openAddressModal(activeAddress)}
+                      className="rounded-lg border border-rose-300 bg-white px-2.5 py-1 font-bold text-rose-800"
+                    >
+                      Check another pin
+                    </button>
+                  </div>
+                )}
+              </div>
+            </section>
+
+            {/* Product Catalog */}
+            <section className="grid gap-3">
+              {/* Fresh Eggs */}
+              <article className="rounded-3xl border border-customer-line bg-white p-4 shadow-sm">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    <div className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-amber-50 text-amber-700">
+                      <Egg size={24} />
+                    </div>
+                    <div>
+                      <h2 className="text-lg font-extrabold text-customer-ink">Fresh Eggs</h2>
+                      <p className="text-xs text-customer-muted">
+                        Hand-checked farm-fresh eggs · Minimum {MIN_EGGS} eggs per order
+                      </p>
+                      <p className="mt-1 text-sm font-extrabold text-brand-dark">
+                        {money(catalog.egg.unitPricePaise)} per egg
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      aria-label="Decrease eggs"
+                      onClick={() => adjustQuantity("egg", -1)}
+                      disabled={quantities.egg === 0}
+                      className="grid h-10 w-10 place-items-center rounded-xl border border-customer-line bg-white text-customer-ink disabled:opacity-35"
+                    >
+                      <Minus size={16} />
+                    </button>
+                    <span className="min-w-8 text-center text-base font-extrabold tabular-nums">
+                      {quantities.egg}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Increase eggs"
+                      onClick={() => adjustQuantity("egg", 1)}
+                      className="grid h-10 w-10 place-items-center rounded-xl bg-brand-dark text-white"
+                    >
+                      <Plus size={16} />
+                    </button>
                   </div>
                 </div>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {[10, 12, 30, 60].map((pack) => (
+                    <button
+                      key={pack}
+                      type="button"
+                      onClick={() => setQuantities((p) => ({ ...p, egg: pack }))}
+                      className={`rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+                        quantities.egg === pack
+                          ? "border-brand-dark bg-brand-dark text-white"
+                          : "border-customer-line bg-customer text-customer-ink hover:bg-brand-pale/60"
+                      }`}
+                    >
+                      {pack} eggs · {money(pack * catalog.egg.unitPricePaise)}
+                    </button>
+                  ))}
+                </div>
+              </article>
 
-                <button
-                  type="button"
-                  onClick={placeOrder}
-                  disabled={selectedCount === 0}
-                  className="press mt-5 flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-brand px-4 text-sm font-semibold text-white transition hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-40"
-                >
-                  {hasUnpriced ? "Submit order request" : "Place mock order"}
-                  <ArrowRight size={17} />
-                </button>
-
-                {hasUnpriced ? (
-                  <p className="mt-2.5 text-center text-xs leading-relaxed text-customer-muted">
-                    Milk / curd prices will be confirmed by the Spencer's team
-                    before payment.
-                  </p>
+              {/* Water Can */}
+              <article className="rounded-3xl border border-customer-line bg-white p-4 shadow-sm">
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-3">
+                    <div className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-sky-50 text-brand">
+                      <RefreshCw size={22} />
+                    </div>
+                    <div>
+                      <h2 className="text-lg font-extrabold text-customer-ink">Water Can (20L)</h2>
+                      <p className="text-xs text-customer-muted">Sealed 20-litre drinking water can</p>
+                      <p className="mt-1 text-sm font-extrabold text-brand-dark">
+                        {money(catalog.water.unitPricePaise)} per can · ₹150 deposit if no empty can
+                      </p>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      aria-label="Decrease water cans"
+                      onClick={() => adjustQuantity("water", -1)}
+                      disabled={quantities.water === 0}
+                      className="grid h-10 w-10 place-items-center rounded-xl border border-customer-line bg-white text-customer-ink disabled:opacity-35"
+                    >
+                      <Minus size={16} />
+                    </button>
+                    <span className="min-w-8 text-center text-base font-extrabold tabular-nums">
+                      {quantities.water}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Increase water cans"
+                      onClick={() => adjustQuantity("water", 1)}
+                      className="grid h-10 w-10 place-items-center rounded-xl bg-brand-dark text-white"
+                    >
+                      <Plus size={16} />
+                    </button>
+                  </div>
+                </div>
+                {quantities.water > 0 ? (
+                  <label className="mt-3 flex items-center gap-2 rounded-xl border border-customer-line bg-customer px-3 py-2 text-xs font-semibold text-customer-ink">
+                    <input
+                      type="checkbox"
+                      checked={emptyBottlesToReturn}
+                      onChange={(e) => setEmptyBottlesToReturn(e.target.checked)}
+                    />
+                    I have {quantities.water} empty 20L can(s) to exchange (avoids ₹150/can deposit)
+                  </label>
                 ) : null}
+              </article>
 
-                <p className="mt-4 border-t border-customer-line pt-3 text-center text-xs leading-relaxed text-customer-muted">
-                  Direct street delivery to{" "}
-                  <strong className="font-medium text-customer-ink">
-                    {activeAddress.label}
-                  </strong>{" "}
-                  — no slot or payment-mode step needed.
-                </p>
-              </section>
-            </aside>
-          </div>
+              {/* Milk & Curd driven strictly by live catalog */}
+              <div className="grid gap-3 sm:grid-cols-2">
+                {([
+                  { key: "milk" as const, title: "Milk", icon: Milk, color: "bg-indigo-50 text-indigo-700" },
+                  { key: "curd" as const, title: "Curd", icon: Soup, color: "bg-emerald-50 text-emerald-700" },
+                ]).map(({ key, title, icon: Icon, color }) => {
+                  const item = catalog[key];
+                  return (
+                    <article key={key} className="rounded-3xl border border-customer-line bg-white p-4 shadow-sm">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-start gap-3">
+                          <div className={`grid h-11 w-11 shrink-0 place-items-center rounded-2xl ${color}`}>
+                            <Icon size={20} />
+                          </div>
+                          <div>
+                            <h2 className="text-base font-extrabold text-customer-ink">{title}</h2>
+                            {item.enabled ? (
+                              <>
+                                <p className="text-xs text-customer-muted">{item.packLabel}</p>
+                                <p className="mt-1 text-sm font-extrabold text-brand-dark">
+                                  {money(item.unitPricePaise)}
+                                </p>
+                              </>
+                            ) : (
+                              <p className="mt-0.5 text-xs font-medium text-customer-muted">
+                                Coming soon in your area
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                        {item.enabled ? (
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              aria-label={`Decrease ${title}`}
+                              onClick={() => adjustQuantity(key, -1)}
+                              disabled={quantities[key] === 0}
+                              className="grid h-9 w-9 place-items-center rounded-xl border border-customer-line bg-white disabled:opacity-35"
+                            >
+                              <Minus size={14} />
+                            </button>
+                            <span className="min-w-6 text-center text-sm font-extrabold tabular-nums">
+                              {quantities[key]}
+                            </span>
+                            <button
+                              type="button"
+                              aria-label={`Increase ${title}`}
+                              onClick={() => adjustQuantity(key, 1)}
+                              className="grid h-9 w-9 place-items-center rounded-xl bg-brand-dark text-white"
+                            >
+                              <Plus size={14} />
+                            </button>
+                          </div>
+                        ) : null}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+            </section>
+
+            {/* Checkout Summary */}
+            <section className="rounded-3xl border border-customer-line bg-white p-4 shadow-sm">
+              <h2 className="text-base font-extrabold text-customer-ink">Order summary</h2>
+              <div className="mt-3 space-y-2 text-sm">
+                <div className="flex justify-between text-customer-muted">
+                  <span>Eggs ({quantities.egg})</span>
+                  <span className="tabular-nums font-semibold text-customer-ink">
+                    {money(quantities.egg * catalog.egg.unitPricePaise)}
+                  </span>
+                </div>
+                {quantities.water > 0 ? (
+                  <div className="flex justify-between text-customer-muted">
+                    <span>Water cans ({quantities.water})</span>
+                    <span className="tabular-nums font-semibold text-customer-ink">
+                      {money(quantities.water * catalog.water.unitPricePaise)}
+                    </span>
+                  </div>
+                ) : null}
+                {bottleDepositPaise > 0 ? (
+                  <div className="flex justify-between text-customer-muted">
+                    <span>Refundable bottle deposit</span>
+                    <span className="tabular-nums font-semibold text-customer-ink">
+                      {money(bottleDepositPaise)}
+                    </span>
+                  </div>
+                ) : null}
+                {catalog.milk.enabled && quantities.milk > 0 ? (
+                  <div className="flex justify-between text-customer-muted">
+                    <span>Milk ({quantities.milk})</span>
+                    <span className="tabular-nums font-semibold text-customer-ink">
+                      {money(quantities.milk * catalog.milk.unitPricePaise)}
+                    </span>
+                  </div>
+                ) : null}
+                {catalog.curd.enabled && quantities.curd > 0 ? (
+                  <div className="flex justify-between text-customer-muted">
+                    <span>Curd ({quantities.curd})</span>
+                    <span className="tabular-nums font-semibold text-customer-ink">
+                      {money(quantities.curd * catalog.curd.unitPricePaise)}
+                    </span>
+                  </div>
+                ) : null}
+                <div className="flex justify-between border-t border-customer-line pt-2 text-base font-extrabold">
+                  <span>Total (Cash on Delivery)</span>
+                  <span className="tabular-nums text-brand-dark">{money(orderTotalPaise)}</span>
+                </div>
+              </div>
+
+              <div className="mt-3">
+                <label className="block text-xs font-bold text-customer-muted" htmlFor="order-instructions">
+                  Delivery instructions (optional)
+                </label>
+                <input
+                  id="order-instructions"
+                  value={orderInstructions}
+                  onChange={(e) => setOrderInstructions(e.target.value)}
+                  maxLength={240}
+                  placeholder="Gate code, call on arrival, leave with security..."
+                  className="mt-1 min-h-11 w-full rounded-xl border border-customer-line bg-customer px-3 text-sm outline-none focus:border-brand"
+                />
+              </div>
+
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-customer px-3 py-2 text-xs text-customer-muted">
+                <span>Payment: <strong className="text-customer-ink">Cash on Delivery</strong></span>
+                {!health.onlinePaymentsEnabled ? (
+                  <span>UPI / Online checkout opening soon</span>
+                ) : null}
+              </div>
+
+              <div className="mt-4">
+                {!customer ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setAuthError("");
+                      setAuthModalOpen(true);
+                    }}
+                    className="flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl bg-brand-dark px-4 text-sm font-extrabold text-white"
+                  >
+                    Sign in with mobile OTP to place order
+                  </button>
+                ) : !activeAddress || activeAddress.latitude === null || activeAddress.longitude === null ? (
+                  <button
+                    type="button"
+                    onClick={() => openAddressModal(activeAddress)}
+                    className="flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl bg-brand px-4 text-sm font-extrabold text-white"
+                  >
+                    <MapPin size={16} /> Pin delivery address on map
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={!canPlaceOrder}
+                    onClick={() => void handlePlaceOrder()}
+                    className="flex min-h-12 w-full items-center justify-center gap-2 rounded-2xl bg-brand-dark px-4 text-sm font-extrabold text-white disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    {placingOrder
+                      ? "Placing order..."
+                      : quantities.egg < MIN_EGGS
+                        ? `Add at least ${MIN_EGGS} eggs to checkout`
+                        : !deliveryCheck?.deliverable
+                          ? deliveryCheck?.message || "Outside active delivery coverage"
+                          : `Place COD order · ${money(orderTotalPaise)}`}
+                  </button>
+                )}
+              </div>
+            </section>
+          </>
         ) : null}
 
         {tab === "activity" ? (
-          <section className="mx-auto max-w-3xl space-y-5">
-            <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
-              <div>
-                <h2 className="font-display text-2xl font-semibold text-customer-ink">
-                  Order Status
-                </h2>
-                <p className="mt-1 text-sm text-customer-muted">
-                  Track your mock orders, delivery partners, and OTPs
-                </p>
-              </div>
-              <div className="inline-flex rounded-xl border border-customer-line bg-white p-1">
-                {(
-                  [
-                    { id: "all", label: `All (${data.orders.length})` },
-                    { id: "active", label: `Active (${activeOrders.length})` },
-                    {
-                      id: "completed",
-                      label: `Past (${data.orders.length - activeOrders.length})`,
-                    },
-                  ] as { id: OrderFilter; label: string }[]
-                ).map((item) => (
+          <section className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h1 className="font-display text-2xl font-semibold">Your orders</h1>
+              <div className="flex gap-1 rounded-xl border border-customer-line bg-white p-1">
+                {(["all", "active", "completed"] as const).map((f) => (
                   <button
-                    key={item.id}
+                    key={f}
                     type="button"
-                    onClick={() => setOrderFilter(item.id)}
-                    className={
-                      "min-h-9 rounded-lg px-3 text-xs font-semibold whitespace-nowrap transition-colors " +
-                      (orderFilter === item.id
-                        ? "bg-brand text-white"
-                        : "text-customer-muted hover:text-customer-ink")
-                    }
+                    onClick={() => setOrderFilter(f)}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-bold capitalize ${
+                      orderFilter === f ? "bg-brand-dark text-white" : "text-customer-muted"
+                    }`}
                   >
-                    {item.label}
+                    {f}
                   </button>
                 ))}
               </div>
             </div>
 
-            {filteredOrders.length === 0 ? (
-              <EmptyState
-                icon={<ClipboardList size={24} />}
-                title="No orders in this view"
-                detail="Placed orders and live delivery steps will appear here."
-              />
-            ) : null}
-
-            {filteredOrders.map((order) => {
-              const isTerminalBad =
-                order.status === "cancelled" || order.status === "rejected";
-              const stateText =
-                order.status === "delivered"
-                  ? "Completed"
-                  : order.status === "cancelled"
-                    ? "Cancelled"
-                    : order.status === "rejected"
-                      ? "Declined"
-                      : "In progress";
-              return (
-                <article
-                  key={order.id}
-                  className="rounded-2xl border border-customer-line bg-white p-5 shadow-card"
+            {!customer ? (
+              <div className="rounded-3xl border border-customer-line bg-white p-6 text-center">
+                <p className="text-sm text-customer-muted">Sign in with your mobile number to view live orders and delivery OTPs.</p>
+                <button
+                  type="button"
+                  onClick={() => setAuthModalOpen(true)}
+                  className="mt-4 inline-flex min-h-11 items-center rounded-xl bg-brand-dark px-5 text-xs font-bold text-white"
                 >
-                  <div className="flex flex-wrap items-start justify-between gap-3 border-b border-customer-line pb-4">
+                  Sign in
+                </button>
+              </div>
+            ) : filteredOrders.length === 0 ? (
+              <div className="rounded-3xl border border-customer-line bg-white p-8 text-center text-sm text-customer-muted">
+                No orders in this filter yet.
+              </div>
+            ) : (
+              filteredOrders.map((order) => (
+                <article key={order.id} className="rounded-3xl border border-customer-line bg-white p-4 shadow-sm">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
                     <div>
-                      <p className="text-xs text-customer-muted tabular-nums">
-                        {order.id} · {dateLabel(order.createdAt)} · {stateText}
-                      </p>
-                      <h3 className="mt-1 text-lg font-semibold text-customer-ink">
-                        {STATUS[order.status]}
-                      </h3>
+                      <p className="text-xs font-bold text-brand">{order.id}</p>
+                      <p className="text-xs text-customer-muted">{formatDateTime(order.createdAt)}</p>
                     </div>
                     <div className="text-right">
-                      <p className="text-base font-bold tabular-nums text-brand-dark">
-                        {money(order.totalPaise)}
-                      </p>
-                      <p className="text-xs text-customer-muted">
-                        {order.awaitingQuote ? "Quote pending" : "Order total"}
-                      </p>
+                      <span className="inline-block rounded-full border border-customer-line bg-customer px-2.5 py-1 text-xs font-bold">
+                        {STATUS_LABELS[order.status] ?? order.status}
+                      </span>
+                      <p className="mt-1 text-base font-extrabold tabular-nums">{money(order.totalPaise)}</p>
                     </div>
                   </div>
 
-                  <p className="mt-3 text-sm font-medium text-customer-ink">
-                    {order.lines
-                      .map((line) => `${line.name} × ${line.quantity}`)
+                  <p className="mt-3 text-sm font-semibold">
+                    {[
+                      order.eggQuantity > 0 ? `Fresh Eggs × ${order.eggQuantity}` : "",
+                      order.waterCanQuantity > 0 ? `Water Can × ${order.waterCanQuantity}` : "",
+                      order.milkQuantity > 0 ? `Milk × ${order.milkQuantity}` : "",
+                      order.curdQuantity > 0 ? `Curd × ${order.curdQuantity}` : "",
+                    ]
+                      .filter(Boolean)
                       .join(" · ")}
                   </p>
 
-                  <div className="mt-4 rounded-2xl bg-customer/75 p-4">
-                    {isTerminalBad ? (
-                      <p className="flex items-center gap-2 text-sm font-semibold text-red-700">
-                        <X size={17} />
-                        {STATUS[order.status]}
-                      </p>
-                    ) : (
-                      <ol className="space-y-3">
-                        {STATUS_STEPS.map((step, index) => {
-                          const current = STATUS_STEPS.indexOf(order.status);
-                          const complete = index <= current;
-                          return (
-                            <li
-                              key={step}
-                              className="flex items-center gap-3 text-sm"
-                            >
-                              <span
-                                className={
-                                  "grid h-6 w-6 shrink-0 place-items-center rounded-full text-xs font-semibold tabular-nums " +
-                                  (complete
-                                    ? "bg-brand text-white"
-                                    : "border border-customer-line bg-white text-customer-muted")
-                                }
-                              >
-                                {complete ? <Check size={13} /> : index + 1}
-                              </span>
-                              <span
-                                className={
-                                  complete
-                                    ? "font-semibold text-brand-dark"
-                                    : "text-customer-muted"
-                                }
-                              >
-                                {STATUS[step]}
-                              </span>
-                            </li>
-                          );
-                        })}
-                      </ol>
-                    )}
-
-                    <div className="mt-4 grid gap-3 border-t border-customer-line pt-3.5 text-sm sm:grid-cols-2">
-                      <div>
-                        <p className="text-xs font-medium text-customer-muted">
-                          Delivery partner
-                        </p>
-                        <p className="mt-0.5 font-medium text-customer-ink">
-                          {order.partnerName
-                            ? `${order.partnerName}${order.partnerPhone ? " · " + order.partnerPhone : ""}`
-                            : "Awaiting allocation by Spencer's team"}
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-xs font-medium text-customer-muted">
-                          Delivery OTP
-                        </p>
-                        {order.status === "out_for_delivery" ||
-                        order.status === "delivered" ? (
-                          <div className="mt-0.5 flex items-center gap-2">
-                            <span className="font-mono text-base font-bold tracking-wider tabular-nums text-brand-dark">
-                              {order.deliveryOtp}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                copyDeliveryOtp(order.id, order.deliveryOtp)
-                              }
-                              className="inline-flex min-h-8 items-center gap-1 rounded-lg border border-customer-line bg-white px-2 text-xs font-medium text-brand-dark hover:bg-brand-pale/60"
-                            >
-                              {copiedOtpOrderId === order.id ? (
-                                <>
-                                  <Check size={12} /> Copied
-                                </>
-                              ) : (
-                                <>
-                                  <Copy size={12} /> Copy
-                                </>
-                              )}
-                            </button>
-                          </div>
-                        ) : (
-                          <p className="mt-0.5 text-xs text-customer-muted">
-                            Shown once out for delivery
-                          </p>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-
-                  {order.status === "cancelled" ? (
-                    <p className="mt-3 rounded-xl bg-emerald-50 px-3.5 py-2.5 text-xs font-medium text-emerald-800">
-                      Cancelled by Spencer's team.{" "}
-                      {money(order.refundPaise ?? order.totalPaise)} credited to
-                      your wallet.
-                    </p>
-                  ) : order.status === "rejected" ? (
-                    <p className="mt-3 rounded-xl bg-amber-50 px-3.5 py-2.5 text-xs font-medium text-amber-900">
-                      This order was declined by Spencer's team. Contact support
-                      about the refund.
-                    </p>
+                  <p className="mt-1 text-xs text-customer-muted">
+                    {order.addressLabel} · {order.deliveryAddress}
+                    {order.deliveryDistanceMeters !== null ? ` (${formatDistance(order.deliveryDistanceMeters)})` : ""}
+                  </p>
+                  {order.deliveryInstructions ? (
+                    <p className="mt-1 text-xs text-brand-dark">Instructions: {order.deliveryInstructions}</p>
                   ) : null}
 
-                  <p className="mt-3 text-xs text-customer-muted">
-                    Deliver to: {order.address.label} · {order.address.line1},{" "}
-                    {order.address.city} – {order.address.pincode}
-                  </p>
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-customer p-3 text-xs">
+                    <div>
+                      <span className="text-customer-muted">Delivery partner: </span>
+                      <strong>{order.partnerName || "Assigning soon"}</strong>
+                      {order.partnerPhone ? ` · ${order.partnerPhone}` : ""}
+                    </div>
+                    {order.deliveryOtp && order.status !== "cancelled" && order.status !== "delivered" ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void navigator.clipboard?.writeText(order.deliveryOtp);
+                          setCopiedId(order.id);
+                          setTimeout(() => setCopiedId(""), 1500);
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-customer-line bg-white px-2.5 py-1 font-mono font-bold text-brand-dark"
+                      >
+                        OTP: {order.deliveryOtp}
+                        <Copy size={12} />
+                        {copiedId === order.id ? <span className="font-sans text-[10px] text-emerald-700">Copied</span> : null}
+                      </button>
+                    ) : null}
+                  </div>
+
+                  {order.events?.length > 0 ? (
+                    <ul className="mt-3 space-y-1 border-t border-customer-line pt-2 text-[11px] text-customer-muted">
+                      {order.events.map((ev, i) => (
+                        <li key={i} className="flex justify-between gap-2">
+                          <span>{ev.note || STATUS_LABELS[ev.status] || ev.status}</span>
+                          <span className="shrink-0">{formatDateTime(ev.at)}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : null}
                 </article>
-              );
-            })}
+              ))
+            )}
           </section>
         ) : null}
 
         {tab === "wallet" ? (
-          <section className="mx-auto max-w-2xl space-y-5">
-            <div>
-              <h2 className="font-display text-2xl font-semibold text-customer-ink">
-                Wallet
-              </h2>
-              <p className="mt-1 text-sm text-customer-muted">
-                Refunds from cancelled orders appear here (local preview data).
-              </p>
+          <section className="space-y-3">
+            <div className="rounded-3xl bg-brand-dark p-5 text-white shadow-sm">
+              <p className="text-xs font-bold uppercase tracking-wider text-sky-300">Spencer&apos;s Wallet</p>
+              <p className="mt-2 text-3xl font-extrabold tabular-nums">{money(walletBalancePaise)}</p>
+              <p className="mt-1 text-xs text-white/75">Refunds and eligible adjustments are credited automatically.</p>
             </div>
-
-            <div className="rounded-3xl bg-brand-dark p-6 text-white shadow-card">
-              <div className="flex items-center gap-2 text-sm text-sky-100">
-                <Wallet size={18} />
-                Available balance
+            {!customer ? (
+              <div className="rounded-3xl border border-customer-line bg-white p-6 text-center text-sm text-customer-muted">
+                Sign in to inspect your wallet balance and transactions.
               </div>
-              <p className="mt-3 font-display text-4xl font-semibold tabular-nums">
-                {money(refundTotal)}
-              </p>
-              <p className="mt-2 text-xs text-sky-100">
-                Cancellation refunds and bottle deposit credits are tracked
-                here.
-              </p>
-            </div>
-
-            <div className="rounded-2xl border border-customer-line bg-white p-5">
-              <h3 className="text-base font-semibold text-customer-ink">
-                Activity
-              </h3>
-              {data.walletNotes.length === 0 ? (
-                <div className="mt-4">
-                  <EmptyState
-                    icon={<Wallet size={24} />}
-                    title="No wallet transactions"
-                    detail="Refund credits and wallet activity will be listed here."
-                  />
-                </div>
-              ) : (
-                <ul className="mt-3 divide-y divide-customer-line">
-                  {data.walletNotes.map((note, i) => (
-                    <li
-                      key={i}
-                      className="flex items-start gap-3 py-3 text-sm text-customer-ink first:pt-1 last:pb-1"
-                    >
-                      <Wallet
-                        size={16}
-                        className="mt-0.5 shrink-0 text-brand"
-                      />
-                      <span>{note}</span>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </div>
+            ) : walletTransactions.length === 0 ? (
+              <div className="rounded-3xl border border-customer-line bg-white p-6 text-center text-sm text-customer-muted">
+                No wallet transactions yet.
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {walletTransactions.map((tx) => (
+                  <div key={tx.id} className="flex items-center justify-between gap-3 rounded-2xl border border-customer-line bg-white p-3.5 text-sm">
+                    <div>
+                      <p className="font-bold text-customer-ink">{tx.description || tx.type}</p>
+                      <p className="text-xs text-customer-muted">{formatDateTime(tx.createdAt)}</p>
+                    </div>
+                    <strong className="tabular-nums text-emerald-700">+{money(tx.amountPaise)}</strong>
+                  </div>
+                ))}
+              </div>
+            )}
           </section>
         ) : null}
 
         {tab === "profile" ? (
-          <section className="mx-auto max-w-3xl space-y-6">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div>
-                <h2 className="font-display text-2xl font-semibold text-customer-ink">
-                  Profile &amp; Addresses
-                </h2>
-                <p className="mt-1 text-sm text-customer-muted">
-                  Manage your account, saved delivery locations, and support
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={resetPreviewData}
-                  className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-customer-line bg-white px-3 text-xs font-semibold text-customer-ink hover:bg-customer"
-                >
-                  <RotateCcw size={14} />
-                  Reset mock data
-                </button>
-                <button
-                  type="button"
-                  onClick={logout}
-                  disabled={authBusy}
-                  className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-customer-line bg-white px-3 text-xs font-semibold text-customer-muted hover:text-customer-ink disabled:opacity-50"
-                >
-                  <LogOut size={14} />
-                  Log out
-                </button>
-              </div>
-            </div>
-
-            {/* Account Summary Card */}
-            <div className="flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-customer-line bg-white p-5">
-              <div>
-                <p className="text-base font-semibold text-customer-ink">
-                  {data.profile.name}
-                </p>
-                <p className="mt-1 text-sm tabular-nums text-customer-muted">
-                  +91 {data.profile.phone}
-                </p>
-              </div>
-              <p className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
-                <Check size={15} />
-                Mobile verified (preview mode)
-              </p>
-            </div>
-
-            {/* Saved Addresses Card */}
-            <div className="rounded-2xl border border-customer-line bg-white p-5">
-              <div className="flex items-center justify-between gap-3">
-                <div>
-                  <h3 className="text-base font-semibold text-customer-ink">
-                    Saved addresses
-                  </h3>
-                  <p className="mt-0.5 text-xs text-customer-muted">
-                    Select your active delivery address or save up to 4 places
-                  </p>
+          <section className="space-y-4">
+            <div className="rounded-3xl border border-customer-line bg-white p-4 shadow-sm">
+              {customer ? (
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h1 className="text-xl font-extrabold">{customer.name}</h1>
+                    <p className="flex items-center gap-1.5 text-xs text-customer-muted">
+                      <Phone size={13} /> {customer.phone}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => void handleLogout()}
+                    className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-customer-line px-3 text-xs font-bold text-rose-700 hover:bg-rose-50"
+                  >
+                    <LogOut size={14} /> Sign out
+                  </button>
                 </div>
-                <span className="text-xs font-semibold tabular-nums text-customer-muted">
-                  {data.addresses.length} / 4
-                </span>
-              </div>
+              ) : (
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <h1 className="text-lg font-extrabold">Account</h1>
+                    <p className="text-xs text-customer-muted">Sign in via mobile OTP to save up to 4 addresses and track deliveries.</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setAuthModalOpen(true)}
+                    className="min-h-10 rounded-xl bg-brand-dark px-4 text-xs font-bold text-white"
+                  >
+                    Sign in
+                  </button>
+                </div>
+              )}
+            </div>
 
-              <div className="mt-4 grid gap-3 sm:grid-cols-2">
-                {data.addresses.map((address) => {
-                  const isActive = activeAddress.id === address.id;
-                  const addrType = inferAddressType(
-                    address.label,
-                    address.type,
-                  );
-                  const TypeIcon =
-                    ADDRESS_TYPES.find((t) => t.id === addrType)?.icon ??
-                    MapPin;
-                  return (
-                    <div
-                      key={address.id}
-                      className={
-                        "flex flex-col justify-between rounded-2xl border p-4 transition-colors " +
-                        (isActive
-                          ? "border-brand bg-brand-pale/55"
-                          : "border-customer-line bg-white")
-                      }
-                    >
+            {customer ? (
+              <>
+                <div className="rounded-3xl border border-customer-line bg-white p-4 shadow-sm">
+                  <div className="flex items-center justify-between gap-2">
+                    <h2 className="text-base font-extrabold">Saved addresses ({addresses.length}/4)</h2>
+                    {addresses.length < 4 ? (
                       <button
                         type="button"
-                        onClick={() =>
-                          setData((s) => ({ ...s, activeAddressId: address.id }))
-                        }
-                        className="flex w-full items-start gap-3 text-left"
+                        onClick={() => openAddressModal(null)}
+                        className="rounded-xl bg-brand px-3 py-1.5 text-xs font-bold text-white"
                       >
-                        <div
-                          className={
-                            "grid h-9 w-9 shrink-0 place-items-center rounded-xl " +
-                            (isActive
-                              ? "bg-brand text-white"
-                              : "bg-customer text-brand")
-                          }
-                        >
-                          <TypeIcon size={17} />
-                        </div>
-                        <div className="min-w-0 flex-1">
-                          <div className="flex items-center justify-between gap-2">
-                            <strong className="text-sm font-semibold text-customer-ink">
-                              {address.label}
-                            </strong>
-                            {isActive ? (
-                              <span className="inline-flex items-center gap-1 text-xs font-semibold text-brand-dark">
-                                <Check size={13} /> Active
-                              </span>
-                            ) : null}
-                          </div>
-                          <p className="mt-1 text-xs font-medium text-customer-ink">
-                            {address.recipient}
-                          </p>
-                          <p className="mt-0.5 text-xs leading-relaxed text-customer-muted">
-                            {address.line1}
-                            {address.line2 ? `, ${address.line2}` : ""},{" "}
-                            {address.city} – {address.pincode}
-                          </p>
-                          {address.landmark ? (
-                            <p className="mt-0.5 text-[11px] text-customer-muted">
-                              Landmark: {address.landmark}
-                            </p>
-                          ) : null}
-                        </div>
+                        + Add address
                       </button>
+                    ) : null}
+                  </div>
+                  <div className="mt-3 space-y-2">
+                    {addresses.length === 0 ? (
+                      <p className="text-xs text-customer-muted">No saved addresses yet. Add a doorstep pin on the map.</p>
+                    ) : (
+                      addresses.map((addr) => (
+                        <div key={addr.id} className="rounded-2xl border border-customer-line bg-customer p-3 text-xs">
+                          <div className="flex items-start justify-between gap-2">
+                            <div>
+                              <p className="font-extrabold text-customer-ink">
+                                {addr.label} {addr.isDefault ? "· Default" : ""}
+                              </p>
+                              <p className="mt-0.5 text-customer-muted">
+                                {addr.door}, {addr.street}, {addr.area}, {addr.city} - {addr.pincode}
+                              </p>
+                              {addr.latitude !== null && addr.longitude !== null ? (
+                                <p className="mt-0.5 font-mono text-[11px] text-brand-dark">
+                                  Pinned: {addr.latitude.toFixed(5)}, {addr.longitude.toFixed(5)}
+                                </p>
+                              ) : (
+                                <p className="mt-0.5 font-semibold text-amber-800">Map pin needed before checkout</p>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => openAddressModal(addr)}
+                                aria-label="Edit address"
+                                className="rounded-lg border border-customer-line bg-white p-2 text-customer-ink"
+                              >
+                                <Pencil size={13} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteAddress(addr.id)}
+                                aria-label="Delete address"
+                                className="rounded-lg border border-customer-line bg-white p-2 text-rose-700"
+                              >
+                                <Trash2 size={13} />
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
 
-                      <div className="mt-3 flex items-center gap-4 border-t border-customer-line/80 pt-2.5 pl-12">
-                        <button
-                          type="button"
-                          onClick={() => openEditAddressForm(address)}
-                          className="inline-flex min-h-8 items-center gap-1 text-xs font-semibold text-brand-dark hover:underline"
-                        >
-                          <Pencil size={12} />
-                          Edit
-                        </button>
-                        {data.addresses.length > 1 ? (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setData((s) => {
-                                const remaining = s.addresses.filter(
-                                  (a) => a.id !== address.id,
-                                );
-                                return {
-                                  ...s,
-                                  addresses: remaining,
-                                  activeAddressId:
-                                    s.activeAddressId === address.id
-                                      ? (remaining[0]?.id ?? null)
-                                      : s.activeAddressId,
-                                };
-                              })
-                            }
-                            className="inline-flex min-h-8 items-center gap-1 text-xs font-medium text-red-700 hover:underline"
-                          >
-                            <Trash2 size={12} />
-                            Remove
-                          </button>
-                        ) : null}
-                      </div>
+                <div className="rounded-3xl border border-customer-line bg-white p-4 shadow-sm">
+                  <h2 className="flex items-center gap-2 text-base font-extrabold">
+                    <MessageCircle size={17} className="text-brand" /> Customer support
+                  </h2>
+                  <form onSubmit={handleSubmitComplaint} className="mt-3 space-y-2.5">
+                    <textarea
+                      value={complaintText}
+                      onChange={(e) => setComplaintText(e.target.value)}
+                      rows={3}
+                      maxLength={2000}
+                      placeholder="Report a missing item, delivery issue, or bottle deposit query..."
+                      className="w-full rounded-xl border border-customer-line bg-customer p-3 text-sm outline-none focus:border-brand"
+                    />
+                    <button
+                      type="submit"
+                      disabled={submittingComplaint}
+                      className="min-h-11 rounded-xl bg-brand-dark px-4 text-xs font-bold text-white disabled:opacity-50"
+                    >
+                      {submittingComplaint ? "Submitting..." : "Submit ticket"}
+                    </button>
+                  </form>
+
+                  {complaints.length > 0 ? (
+                    <div className="mt-4 space-y-2 border-t border-customer-line pt-3">
+                      {complaints.map((c) => (
+                        <div key={c.id} className="rounded-xl border border-customer-line bg-customer p-3 text-xs">
+                          <div className="flex justify-between font-bold">
+                            <span className="text-brand">{c.id}</span>
+                            <span className="capitalize">{c.status.replaceAll("_", " ")}</span>
+                          </div>
+                          <p className="mt-1 text-customer-ink">{c.message}</p>
+                        </div>
+                      ))}
                     </div>
-                  );
-                })}
-              </div>
-
-              {data.addresses.length < 4 && !addressEditorOpen ? (
-                <button
-                  type="button"
-                  onClick={openNewAddressForm}
-                  className="mt-4 flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-brand text-sm font-semibold text-brand transition hover:bg-brand-pale/50"
-                >
-                  <Plus size={16} />
-                  Add another address
-                </button>
-              ) : null}
-            </div>
-
-            {addressEditorOpen ? (
-              <AddressForm
-                form={addressForm}
-                setForm={setAddressForm}
-                onSave={saveAddress}
-                onCancel={() => {
-                  setAddressEditorOpen(false);
-                  setEditingAddressId(null);
-                }}
-                isEditing={Boolean(editingAddressId)}
-              />
+                  ) : null}
+                </div>
+              </>
             ) : null}
 
-            {/* Support / Complaint Form */}
-            <div className="rounded-2xl border border-customer-line bg-white p-5">
-              <h3 className="text-base font-semibold text-customer-ink">
-                Complaint &amp; Support
-              </h3>
-              <p className="mt-1 text-xs text-customer-muted">
-                Describe an issue with an order or delivery. Tickets are stored
-                locally in this preview.
-              </p>
-              <textarea
-                value={complaintText}
-                onChange={(e) => setComplaintText(e.target.value)}
-                rows={3}
-                placeholder="Write your complaint or delivery note here..."
-                className="mt-3 w-full rounded-xl border border-customer-line bg-white p-3.5 text-sm text-customer-ink outline-none transition placeholder:text-customer-muted/70 focus:border-brand focus:ring-2 focus:ring-brand/15"
-              />
-              <button
-                type="button"
-                onClick={submitComplaint}
-                className="press mt-3 flex min-h-11 w-full items-center justify-center gap-2 rounded-xl bg-brand px-4 text-sm font-semibold text-white transition hover:bg-brand-dark sm:w-auto sm:px-6"
-              >
-                <MessageCircle size={16} />
-                Submit local ticket
-              </button>
-              {data.complaints.map((item) => (
-                <div
-                  key={item.id}
-                  className="mt-3 rounded-xl border border-customer-line bg-customer/60 p-3.5"
-                >
-                  <p className="text-xs font-semibold tabular-nums text-brand-dark">
-                    {item.id} · {dateLabel(item.createdAt)}
-                  </p>
-                  <p className="mt-1 text-sm text-customer-ink">
-                    {item.message}
-                  </p>
-                </div>
-              ))}
+            <div className="flex flex-wrap gap-3 text-xs text-customer-muted">
+              <a href="/vendor" className="underline hover:text-brand-dark">Vendor Portal</a>
+              <a href="/superadmin" className="underline hover:text-brand-dark">Super Admin</a>
             </div>
           </section>
         ) : null}
       </main>
 
-      <BottomNav
-        active={tab}
-        onChange={setTab}
-        activeOrderCount={activeOrders.length}
-      />
-
-      {partnerOpen ? (
-        <div className="fixed inset-0 z-50 flex items-end justify-center bg-slate-950/55 p-3 backdrop-blur-xs sm:items-center">
-          <section className="w-full max-w-md rounded-3xl bg-white p-6 shadow-2xl">
-            <div className="flex items-start justify-between gap-4">
-              <div>
-                <p className="text-xs font-semibold text-brand">
-                  Spencer's Enterprises
-                </p>
-                <h2 className="mt-1 font-display text-xl font-semibold text-customer-ink">
-                  Partner with us
-                </h2>
-                <p className="mt-1 text-sm text-customer-muted">
-                  Share your details to save a local partnership enquiry in this
-                  preview.
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPartnerOpen(false)}
-                aria-label="Close partnership form"
-                className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-customer text-customer-ink hover:bg-brand-pale"
-              >
-                <X size={18} />
-              </button>
-            </div>
-            <div className="mt-4 space-y-3.5">
-              <Field
-                label="Your name"
-                value={partnerForm.name}
-                onChange={(v) => setPartnerForm((s) => ({ ...s, name: v }))}
-                placeholder="Name"
-              />
-              <Field
-                label="Mobile number"
-                value={partnerForm.phone}
-                onChange={(v) =>
-                  setPartnerForm((s) => ({
-                    ...s,
-                    phone: v.replace(/\D/g, "").slice(0, 10),
-                  }))
-                }
-                placeholder="10-digit number"
-                type="tel"
-                maxLength={10}
-              />
-              <Field
-                label="Area / locality"
-                value={partnerForm.area}
-                onChange={(v) => setPartnerForm((s) => ({ ...s, area: v }))}
-                placeholder="Your area in Chennai"
-              />
-              <Field
-                label="Anything else? (optional)"
-                value={partnerForm.note}
-                onChange={(v) => setPartnerForm((s) => ({ ...s, note: v }))}
-                placeholder="Tell us more"
-              />
-              <button
-                type="button"
-                onClick={submitPartner}
-                className="press min-h-12 w-full rounded-xl bg-brand text-sm font-semibold text-white transition hover:bg-brand-dark"
-              >
-                Save partnership enquiry
-              </button>
-              <button
-                type="button"
-                onClick={() => setPartnerOpen(false)}
-                className="min-h-11 w-full text-sm font-medium text-customer-muted hover:text-customer-ink"
-              >
-                Maybe later
-              </button>
-            </div>
-          </section>
-        </div>
-      ) : null}
-    </div>
-  );
-}
-
-function EmptyState({
-  icon,
-  title,
-  detail,
-}: {
-  icon: ReactNode;
-  title: string;
-  detail: string;
-}) {
-  return (
-    <div className="rounded-2xl border border-dashed border-customer-line bg-white px-5 py-8 text-center">
-      <div className="mx-auto grid h-12 w-12 place-items-center rounded-2xl bg-brand-pale text-brand">
-        {icon}
-      </div>
-      <h3 className="mt-3 text-base font-semibold text-customer-ink">
-        {title}
-      </h3>
-      <p className="mt-1 text-sm text-customer-muted">{detail}</p>
-    </div>
-  );
-}
-
-function AddressForm({
-  form,
-  setForm,
-  onSave,
-  onCancel,
-  isEditing,
-}: {
-  form: Omit<Address, "id">;
-  setForm: (v: Omit<Address, "id">) => void;
-  onSave: () => void;
-  onCancel?: () => void;
-  isEditing: boolean;
-}) {
-  const [submitted, setSubmitted] = useState(false);
-  const selectedType = form.type ?? inferAddressType(form.label);
-
-  const selectType = (type: AddressType) => {
-    const presetLabels: AddressType[] = ["Home", "Work", "Hostel / PG"];
-    const nextLabel =
-      type === "Other"
-        ? presetLabels.includes(form.label as AddressType)
-          ? ""
-          : form.label
-        : type;
-    setForm({ ...form, type, label: nextLabel });
-  };
-
-  const update = (key: keyof typeof form, value: string) =>
-    setForm({ ...form, [key]: value });
-
-  const handleSave = () => {
-    setSubmitted(true);
-    onSave();
-  };
-
-  const pincodeInvalid =
-    submitted && !/^\d{6}$/.test(form.pincode.trim())
-      ? "Enter a valid 6-digit pincode"
-      : undefined;
-
-  return (
-    <section className="mt-4 rounded-2xl border border-customer-line bg-white p-5 shadow-card">
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <h3 className="font-display text-xl font-semibold text-customer-ink">
-            {isEditing ? "Edit delivery address" : "Delivery details"}
-          </h3>
-          <p className="mt-1 text-xs text-customer-muted">
-            Choose an address type and confirm where orders should be delivered.
-          </p>
-        </div>
-        {onCancel ? (
-          <button
-            type="button"
-            onClick={onCancel}
-            aria-label="Close address form"
-            className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-customer text-customer-muted hover:text-customer-ink"
-          >
-            <X size={17} />
-          </button>
-        ) : null}
-      </div>
-
-      {/* Selectable Address Types */}
-      <div className="mt-4">
-        <span className="mb-2 block text-xs font-semibold text-customer-ink">
-          Address type
-        </span>
-        <div
-          className="grid grid-cols-2 gap-2 sm:grid-cols-4"
-          role="radiogroup"
-          aria-label="Address type"
-        >
-          {ADDRESS_TYPES.map(({ id, label, icon: Icon }) => {
-            const active = selectedType === id;
+      {/* Bottom Navigation */}
+      <nav className="fixed inset-x-0 bottom-0 z-20 border-t border-customer-line bg-white/95 backdrop-blur">
+        <div className="mx-auto grid max-w-3xl grid-cols-4 px-2 py-1.5">
+          {([
+            { id: "home" as const, label: "Order", icon: Egg },
+            { id: "activity" as const, label: "Orders", icon: ClipboardList },
+            { id: "wallet" as const, label: "Wallet", icon: Wallet },
+            { id: "profile" as const, label: "Account", icon: UserRound },
+          ]).map(({ id, label, icon: Icon }) => {
+            const active = tab === id;
             return (
               <button
                 key={id}
                 type="button"
-                role="radio"
-                aria-checked={active}
-                onClick={() => selectType(id)}
-                className={
-                  "press flex min-h-11 items-center justify-center gap-2 rounded-xl border px-3 text-xs font-semibold whitespace-nowrap transition-colors " +
-                  (active
-                    ? "border-brand bg-brand text-white"
-                    : "border-customer-line bg-white text-customer-ink hover:border-brand/40 hover:bg-brand-pale/40")
-                }
+                onClick={() => setTab(id)}
+                className={`flex min-h-12 flex-col items-center justify-center gap-0.5 rounded-xl text-[11px] font-bold transition ${
+                  active ? "text-brand-dark" : "text-customer-muted"
+                }`}
               >
-                <Icon size={15} />
+                <Icon size={18} className={active ? "text-brand" : ""} />
                 <span>{label}</span>
               </button>
             );
           })}
         </div>
-      </div>
+      </nav>
 
-      <div className="mt-4 space-y-3.5">
-        <div className="grid gap-3.5 sm:grid-cols-2">
-          <Field
-            label={
-              selectedType === "Other"
-                ? "Custom address label"
-                : "Address label"
-            }
-            value={form.label}
-            onChange={(v) => update("label", v)}
-            placeholder={
-              selectedType === "Other"
-                ? "e.g., Parents' House, Shop"
-                : selectedType
-            }
-            error={
-              submitted && !form.label.trim()
-                ? "Enter a name for this address"
-                : undefined
-            }
-          />
-          <Field
-            label="Recipient name"
-            value={form.recipient}
-            onChange={(v) => update("recipient", v)}
-            placeholder="Who will receive the order?"
-            error={
-              submitted && !form.recipient.trim()
-                ? "Enter recipient name"
-                : undefined
-            }
-          />
+      {/* DiOTP Sign-In Modal */}
+      {authModalOpen ? (
+        <div className="fixed inset-0 z-50 grid place-items-center bg-slate-950/60 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md rounded-3xl border border-customer-line bg-white p-5 shadow-2xl">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-brand">Spencer&apos;s Enterprises</p>
+                <h2 className="mt-1 text-xl font-extrabold text-customer-ink">Mobile OTP sign in</h2>
+              </div>
+              <button type="button" onClick={() => setAuthModalOpen(false)} aria-label="Close sign in">
+                <X size={20} />
+              </button>
+            </div>
+
+            {!authOtpSent ? (
+              <form onSubmit={handleRequestOtp} className="mt-4 space-y-3">
+                <div>
+                  <label className="block text-xs font-bold text-customer-muted" htmlFor="cust-name">
+                    Your name (for new accounts)
+                  </label>
+                  <input
+                    id="cust-name"
+                    value={authName}
+                    onChange={(e) => setAuthName(e.target.value)}
+                    placeholder="Full name"
+                    className="mt-1 min-h-11 w-full rounded-xl border border-customer-line px-3 text-sm outline-none focus:border-brand"
+                  />
+                </div>
+                <div>
+                  <label className="block text-xs font-bold text-customer-muted" htmlFor="cust-phone">
+                    10-digit Indian mobile number
+                  </label>
+                  <input
+                    id="cust-phone"
+                    type="tel"
+                    inputMode="numeric"
+                    required
+                    value={authPhone}
+                    onChange={(e) => setAuthPhone(e.target.value)}
+                    placeholder="98401 23456"
+                    className="mt-1 min-h-11 w-full rounded-xl border border-customer-line px-3 text-sm outline-none focus:border-brand"
+                  />
+                </div>
+                {authError ? <p role="alert" className="text-xs font-semibold text-rose-700">{authError}</p> : null}
+                <button
+                  type="submit"
+                  disabled={authBusy}
+                  className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-brand-dark text-sm font-extrabold text-white disabled:opacity-50"
+                >
+                  <ShieldCheck size={16} />
+                  {authBusy ? "Sending OTP..." : "Send verification OTP"}
+                </button>
+              </form>
+            ) : (
+              <form onSubmit={handleVerifyOtp} className="mt-4 space-y-3">
+                <p className="text-xs text-customer-muted">
+                  Enter the 6-digit OTP sent via SMS to <strong>{authPhone}</strong>.
+                </p>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  required
+                  value={authOtpCode}
+                  onChange={(e) => setAuthOtpCode(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                  placeholder="6-digit OTP"
+                  className="min-h-12 w-full rounded-xl border border-customer-line px-3 text-center text-lg font-extrabold tracking-[0.35em] outline-none focus:border-brand"
+                />
+                {authError ? <p role="alert" className="text-xs font-semibold text-rose-700">{authError}</p> : null}
+                <button
+                  type="submit"
+                  disabled={authBusy || authOtpCode.length < 4}
+                  className="flex min-h-12 w-full items-center justify-center rounded-xl bg-brand-dark text-sm font-extrabold text-white disabled:opacity-50"
+                >
+                  {authBusy ? "Verifying..." : "Verify & continue"}
+                </button>
+                <div className="flex items-center justify-between text-xs">
+                  <button
+                    type="button"
+                    onClick={() => setAuthOtpSent(false)}
+                    className="font-semibold text-customer-muted underline"
+                  >
+                    Change number
+                  </button>
+                  <button
+                    type="button"
+                    disabled={resendTimer > 0 || authBusy}
+                    onClick={(e) => void handleRequestOtp(e)}
+                    className="font-bold text-brand disabled:opacity-50"
+                  >
+                    {resendTimer > 0 ? `Resend in ${resendTimer}s` : "Resend OTP"}
+                  </button>
+                </div>
+              </form>
+            )}
+          </div>
         </div>
+      ) : null}
 
-        <Field
-          label="Flat / house / building and street"
-          value={form.line1}
-          onChange={(v) => update("line1", v)}
-          placeholder="Door no., building, street name"
-          error={
-            submitted && !form.line1.trim()
-              ? "Enter house/building & street"
-              : undefined
-          }
-        />
+      {/* Map-First Delivery Address Modal */}
+      {addressModalOpen ? (
+        <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-950/60 p-3 sm:p-5 backdrop-blur-sm">
+          <div className="mx-auto my-2 w-full max-w-2xl rounded-3xl border border-customer-line bg-white p-4 shadow-2xl sm:p-6">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <p className="text-[11px] font-bold uppercase tracking-wider text-brand">Pin your doorstep</p>
+                <h2 className="text-xl font-extrabold text-customer-ink">Delivery location &amp; address</h2>
+              </div>
+              <button type="button" onClick={() => setAddressModalOpen(false)} aria-label="Close address editor">
+                <X size={20} />
+              </button>
+            </div>
 
-        <div className="grid gap-3.5 sm:grid-cols-2">
-          <Field
-            label="Area / locality (optional)"
-            value={form.line2}
-            onChange={(v) => update("line2", v)}
-            placeholder="e.g., Besant Nagar, Adyar"
-          />
-          <Field
-            label="Landmark (optional)"
-            value={form.landmark}
-            onChange={(v) => update("landmark", v)}
-            placeholder="Nearby landmark"
-          />
+            <div className="mt-4">
+              <DeliveryMap
+                center={
+                  addressDraft.latitude !== null && addressDraft.longitude !== null
+                    ? { latitude: addressDraft.latitude, longitude: addressDraft.longitude }
+                    : activeCoords ?? DEFAULT_CHENNAI_CENTER
+                }
+                pin={
+                  addressDraft.latitude !== null && addressDraft.longitude !== null
+                    ? { latitude: addressDraft.latitude, longitude: addressDraft.longitude }
+                    : null
+                }
+                onPinChange={handleModalPinChange}
+                onPlaceSelect={handleModalPlaceSelect}
+                heightClass="h-56 sm:h-64"
+              />
+            </div>
+
+            {addressModalCheck ? (
+              <div
+                className={`mt-3 rounded-xl border p-3 text-xs font-semibold ${
+                  addressModalCheck.deliverable
+                    ? "border-emerald-200 bg-emerald-50 text-emerald-900"
+                    : "border-rose-200 bg-rose-50 text-rose-900"
+                }`}
+              >
+                {addressModalCheck.deliverable
+                  ? `Delivery available · ${addressModalCheck.zoneName ?? "Active zone"} (${formatDistance(addressModalCheck.distanceMeters)})`
+                  : addressModalCheck.message}
+              </div>
+            ) : null}
+
+            <form onSubmit={handleSaveAddress} className="mt-4 space-y-3">
+              <div className="flex flex-wrap gap-2">
+                {ADDRESS_TYPES.map(({ id, label, icon: Icon }) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setAddressDraft((prev) => ({ ...prev, type: id, label: id === "Other" ? prev.label : id }))}
+                    className={`inline-flex min-h-10 items-center gap-1.5 rounded-xl border px-3 text-xs font-bold ${
+                      addressDraft.type === id
+                        ? "border-brand-dark bg-brand-dark text-white"
+                        : "border-customer-line bg-white text-customer-ink"
+                    }`}
+                  >
+                    <Icon size={14} /> {label}
+                  </button>
+                ))}
+              </div>
+
+              {addressDraft.type === "Other" ? (
+                <input
+                  value={addressDraft.label}
+                  onChange={(e) => setAddressDraft((p) => ({ ...p, label: e.target.value }))}
+                  placeholder="Address label (e.g., Parents Home)"
+                  maxLength={40}
+                  className="min-h-11 w-full rounded-xl border border-customer-line px-3 text-sm"
+                />
+              ) : null}
+
+              <div className="grid gap-2.5 sm:grid-cols-2">
+                <input
+                  required
+                  value={addressDraft.door}
+                  onChange={(e) => setAddressDraft((p) => ({ ...p, door: e.target.value }))}
+                  placeholder="Flat / House No. / Block *"
+                  maxLength={80}
+                  className="min-h-11 rounded-xl border border-customer-line px-3 text-sm"
+                />
+                <input
+                  required
+                  value={addressDraft.street}
+                  onChange={(e) => setAddressDraft((p) => ({ ...p, street: e.target.value }))}
+                  placeholder="Street / Cross Road *"
+                  maxLength={120}
+                  className="min-h-11 rounded-xl border border-customer-line px-3 text-sm"
+                />
+                <input
+                  required
+                  value={addressDraft.area}
+                  onChange={(e) => setAddressDraft((p) => ({ ...p, area: e.target.value }))}
+                  placeholder="Area / Locality *"
+                  maxLength={120}
+                  className="min-h-11 rounded-xl border border-customer-line px-3 text-sm"
+                />
+                <input
+                  value={addressDraft.landmark}
+                  onChange={(e) => setAddressDraft((p) => ({ ...p, landmark: e.target.value }))}
+                  placeholder="Nearby landmark (optional)"
+                  maxLength={120}
+                  className="min-h-11 rounded-xl border border-customer-line px-3 text-sm"
+                />
+                <input
+                  required
+                  value={addressDraft.city}
+                  onChange={(e) => setAddressDraft((p) => ({ ...p, city: e.target.value }))}
+                  placeholder="City *"
+                  maxLength={60}
+                  className="min-h-11 rounded-xl border border-customer-line px-3 text-sm"
+                />
+                <input
+                  required
+                  inputMode="numeric"
+                  value={addressDraft.pincode}
+                  onChange={(e) => setAddressDraft((p) => ({ ...p, pincode: e.target.value.replace(/\D/g, "").slice(0, 6) }))}
+                  placeholder="6-digit pincode *"
+                  maxLength={6}
+                  className="min-h-11 rounded-xl border border-customer-line px-3 text-sm"
+                />
+              </div>
+
+              <input
+                value={addressDraft.deliveryInstructions}
+                onChange={(e) => setAddressDraft((p) => ({ ...p, deliveryInstructions: e.target.value }))}
+                placeholder="Delivery instructions (gate code, call on arrival, leave at door)"
+                maxLength={240}
+                className="min-h-11 w-full rounded-xl border border-customer-line px-3 text-sm"
+              />
+
+              {addressModalError ? (
+                <p role="alert" className="text-xs font-semibold text-rose-700">{addressModalError}</p>
+              ) : null}
+
+              <div className="flex justify-end gap-2 pt-1">
+                <button
+                  type="button"
+                  onClick={() => setAddressModalOpen(false)}
+                  className="min-h-11 rounded-xl border border-customer-line px-4 text-xs font-bold text-customer-ink"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={addressModalBusy}
+                  className="min-h-11 rounded-xl bg-brand-dark px-5 text-xs font-extrabold text-white disabled:opacity-50"
+                >
+                  {addressModalBusy ? "Saving..." : customer ? "Save pinned address" : "Use this location"}
+                </button>
+              </div>
+            </form>
+          </div>
         </div>
+      ) : null}
 
-        <div className="grid gap-3.5 sm:grid-cols-2">
-          <Field
-            label="City"
-            value={form.city}
-            onChange={(v) => update("city", v)}
-            placeholder="Chennai"
-            error={
-              submitted && !form.city.trim() ? "Enter city" : undefined
-            }
-          />
-          <Field
-            label="Pincode"
-            value={form.pincode}
-            onChange={(v) =>
-              update("pincode", v.replace(/\D/g, "").slice(0, 6))
-            }
-            placeholder="6-digit pincode"
-            maxLength={6}
-            error={pincodeInvalid}
-          />
-        </div>
-
-        <div className="flex flex-col gap-2 pt-2 sm:flex-row-reverse">
-          <button
-            type="button"
-            onClick={handleSave}
-            className="press min-h-12 flex-1 rounded-xl bg-brand px-5 text-sm font-semibold text-white transition hover:bg-brand-dark"
-          >
-            {isEditing ? "Update address" : "Save address"}
-          </button>
-          {onCancel ? (
-            <button
-              type="button"
-              onClick={onCancel}
-              className="min-h-12 rounded-xl border border-customer-line px-5 text-sm font-medium text-customer-muted hover:bg-customer hover:text-customer-ink"
-            >
-              Cancel
-            </button>
-          ) : null}
-        </div>
-      </div>
-    </section>
+      {booting ? (
+        <div className="sr-only" aria-live="polite">Loading Spencer&apos;s Enterprises</div>
+      ) : null}
+    </div>
   );
 }

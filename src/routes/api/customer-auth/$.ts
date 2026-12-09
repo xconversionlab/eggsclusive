@@ -1,11 +1,15 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { getConfigHealth } from "@/lib/config.server";
 import {
-  apiJson,
-  readCustomerSession,
-  requestPhoneOtp,
+  clearCustomerSessionCookie,
+  customerAuthJson,
+  customerSessionCookie,
+  getCustomerSession,
+  isSameOriginRequest,
+  requestCustomerOtp,
   revokeCustomerSession,
-  verifyPhoneOtp,
-} from "@/lib/customer-auth.server";
+  verifyCustomerOtp,
+} from "@/lib/customer-otp.server";
 import { dbSource } from "@/lib/db";
 
 export const Route = createFileRoute("/api/customer-auth/$")({
@@ -15,85 +19,113 @@ export const Route = createFileRoute("/api/customer-auth/$")({
         const pathname = new URL(request.url).pathname;
         try {
           if (pathname === "/api/customer-auth/session") {
-            const result = await readCustomerSession(request);
-            return apiJson(result);
+            if (dbSource !== "neon") {
+              return customerAuthJson({ ok: true, authenticated: false, databaseReady: false });
+            }
+            const customer = await getCustomerSession(request);
+            return customer
+              ? customerAuthJson({ ok: true, authenticated: true, customer })
+              : customerAuthJson({ ok: true, authenticated: false, databaseReady: true });
           }
           if (pathname === "/api/customer-auth/health") {
-            return apiJson({
+            const health = getConfigHealth();
+            return customerAuthJson({
               ok: true,
-              databaseReady: dbSource === "neon",
-              smsConfigured: Boolean(
-                process.env.TWOFACTOR_API_KEY &&
-                process.env.TWOFACTOR_OTP_TEMPLATE_NAME &&
-                process.env.NATIVE_AUTH_SECRET,
-              ),
+              databaseReady: health.persistentDatabaseReady,
+              authSecretConfigured: health.authSecretConfigured,
+              smsConfigured: health.otpConfigured,
             });
           }
-          return apiJson({ ok: false, error: "Not found." }, 404);
+          return customerAuthJson({ ok: false, error: "Not found." }, 404);
         } catch (error) {
           const message = error instanceof Error ? error.message : "request_failed";
           const status = message === "persistent_database_not_configured" ? 503 : 500;
-          return apiJson({
-            ok: false,
-            error: status === 503
-              ? "Customer sign-in is not ready yet. The shared database must finish provisioning."
-              : "Your session could not be checked. Please refresh and try again.",
-          }, status);
+          return customerAuthJson(
+            {
+              ok: false,
+              error:
+                status === 503
+                  ? "Customer sign-in is not ready yet. The shared database must finish provisioning."
+                  : "Your session could not be checked. Please refresh and try again.",
+            },
+            status,
+          );
         }
       },
       POST: async ({ request }) => {
         const pathname = new URL(request.url).pathname;
         if (!request.headers.get("content-type")?.toLowerCase().includes("application/json")) {
-          return apiJson({ ok: false, error: "Expected a JSON request." }, 415);
+          return customerAuthJson({ ok: false, error: "Expected a JSON request." }, 415);
+        }
+        if (!isSameOriginRequest(request)) {
+          return customerAuthJson(
+            { ok: false, error: "This request could not be verified. Refresh the page and try again." },
+            403,
+          );
         }
 
         let body: Record<string, unknown>;
         try {
           const value: unknown = await request.json();
           if (!value || typeof value !== "object" || Array.isArray(value)) {
-            return apiJson({ ok: false, error: "Invalid request." }, 400);
+            return customerAuthJson({ ok: false, error: "Invalid request." }, 400);
           }
           body = value as Record<string, unknown>;
         } catch {
-          return apiJson({ ok: false, error: "Invalid JSON request." }, 400);
+          return customerAuthJson({ ok: false, error: "Invalid JSON request." }, 400);
         }
 
         try {
           if (pathname === "/api/customer-auth/request-otp") {
-            const result = await requestPhoneOtp(request, body.phone);
+            const requester =
+              request.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ??
+              request.headers.get("x-real-ip") ??
+              "unknown";
+            const result = await requestCustomerOtp(body.phone, requester);
             return result.ok
-              ? apiJson(result)
-              : apiJson({ ok: false, error: result.error }, result.status);
+              ? customerAuthJson(result)
+              : customerAuthJson({ ok: false, error: result.error }, result.status);
           }
 
           if (pathname === "/api/customer-auth/verify-otp") {
-            const result = await verifyPhoneOtp(body.phone, body.code, body.name);
+            const result = await verifyCustomerOtp(body.phone, body.code, body.name);
             return result.ok
-              ? apiJson({ ok: true, customer: result.customer }, 200, { "Set-Cookie": result.cookie })
-              : apiJson({ ok: false, error: result.error }, result.status);
+              ? customerAuthJson(
+                  { ok: true, customer: result.customer, expiresInSeconds: result.expiresInSeconds },
+                  200,
+                  { "Set-Cookie": customerSessionCookie(result.token) },
+                )
+              : customerAuthJson({ ok: false, error: result.error }, result.status);
           }
 
           if (pathname === "/api/customer-auth/logout") {
-            const result = await revokeCustomerSession(request);
-            return result.ok
-              ? apiJson({ ok: true }, 200, { "Set-Cookie": result.clearCookie })
-              : apiJson({ ok: false, error: result.error }, result.status);
+            if (dbSource === "neon") {
+              await revokeCustomerSession(request);
+            }
+            return customerAuthJson({ ok: true }, 200, { "Set-Cookie": clearCustomerSessionCookie() });
           }
 
-          return apiJson({ ok: false, error: "Not found." }, 404);
+          return customerAuthJson({ ok: false, error: "Not found." }, 404);
         } catch (error) {
           const message = error instanceof Error ? error.message : "request_failed";
-          const status = message === "persistent_database_not_configured" ? 503
-            : message === "native_auth_not_configured" ? 503
-            : 500;
-          return apiJson({
-            ok: false,
-            error: status === 503
-              ? message === "native_auth_not_configured"
-                ? "The customer authentication security secret is not configured."
-                : "Customer sign-in is not ready yet. The shared database must finish provisioning."
-              : "The request could not be completed. Please try again.",
-          }, status);
+          const status =
+            message === "persistent_database_not_configured"
+              ? 503
+              : message === "native_auth_not_configured"
+                ? 503
+                : 500;
+          return customerAuthJson(
+            {
+              ok: false,
+              error:
+                status === 503
+                  ? message === "native_auth_not_configured"
+                    ? "The customer authentication security secret is not configured."
+                    : "Customer sign-in is not ready yet. The shared database must finish provisioning."
+                  : "The request could not be completed. Please try again.",
+            },
+            status,
+          );
         }
       },
     },

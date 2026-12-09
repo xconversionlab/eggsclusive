@@ -23,8 +23,8 @@ function Splash() {
     <main className="grid min-h-screen place-items-center bg-paper px-6 text-ink">
       <div className="max-w-md">
         <p className="text-sm text-muted">Chennai</p>
-        <h1 className="mt-2 font-display text-5xl tracking-tight">Eggsclusive</h1>
-        <p className="mt-3 text-base text-muted">Street delivery. Not a pin-code guess.</p>
+        <h1 className="mt-2 font-display text-5xl tracking-tight">Spencer&apos;s Enterprises</h1>
+        <p className="mt-3 text-base text-muted">Fresh eggs, water cans, and daily essentials.</p>
       </div>
     </main>
   );
@@ -38,7 +38,12 @@ export function Frame({ children }: { children: ReactNode }) {
     if (!ready) return;
     document.documentElement.lang = lang === "ta" ? "ta" : "en";
   }, [lang, ready]);
-  if (path === "/") return <>{children}</>;
+  const standalone =
+    path === "/" ||
+    path.startsWith("/vendor") ||
+    path.startsWith("/superadmin") ||
+    path === "/admin/native-orders";
+  if (standalone) return <>{children}</>;
   if (!ready) return <Splash />;
   return (
     <div className="min-h-screen bg-paper text-ink">

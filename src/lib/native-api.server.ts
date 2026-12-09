@@ -1,17 +1,13 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import { getSql, dbSource } from "./db";
-import { requestCustomerOtp, verifyCustomerOtp } from "./customer-otp.server";
+import { getAuthSecret, getOperationsApiKey, getTwoFactorStatusConfig } from "./config.server";
+import { getCustomerSessionWithSql, isSameOriginRequest, requestCustomerOtp, verifyCustomerOtp } from "./customer-otp.server";
+import { evaluateDeliveryEligibility, validateCoordinates } from "./delivery-eligibility.server";
 
 type Row = Record<string, unknown>;
-function env(name: string): string | undefined {
-  const value = process.env[name]?.trim();
-  return value || undefined;
-}
 
 function secret(): string {
-  const value = env("NATIVE_AUTH_SECRET");
-  if (!value || value.length < 32) throw new Error("native_auth_not_configured");
-  return value;
+  return getAuthSecret();
 }
 
 export function apiJson(body: unknown, status = 200): Response {
@@ -55,21 +51,34 @@ export async function verifyPhoneOtp(phoneInput: unknown, codeInput: unknown, na
 
 export type NativeCustomer = { id: string; name: string; phone: string };
 
-export async function authenticateNativeRequest(request: Request): Promise<NativeCustomer | null> {
+export async function authenticateNativeRequestWithSql(
+  sql: Awaited<ReturnType<typeof getSql>>,
+  request: Request,
+): Promise<NativeCustomer | null> {
   const match = /^Bearer\s+([A-Za-z0-9_-]{30,})$/i.exec(request.headers.get("authorization") ?? "");
-  if (!match) return null;
+  if (match) {
+    const rows = await sql.query<NativeCustomer>(
+      `select c.id, c.name, c.phone
+         from native_customer_sessions s
+         join native_customers c on c.id = s.customer_id
+        where s.token_hash = $1 and s.revoked_at is null and s.expires_at > now()
+        limit 1`,
+      [tokenDigest(match[1])],
+    );
+    if (!rows[0]) return null;
+    await sql.query("update native_customer_sessions set last_seen_at = now() where token_hash = $1", [tokenDigest(match[1])]);
+    return rows[0];
+  }
+  const method = request.method.toUpperCase();
+  if (method !== "GET" && method !== "HEAD" && !isSameOriginRequest(request)) {
+    return null;
+  }
+  return getCustomerSessionWithSql(sql, request);
+}
+
+export async function authenticateNativeRequest(request: Request): Promise<NativeCustomer | null> {
   const sql = await getSql();
-  const rows = await sql.query<NativeCustomer>(
-    `select c.id, c.name, c.phone
-       from native_customer_sessions s
-       join native_customers c on c.id = s.customer_id
-      where s.token_hash = $1 and s.revoked_at is null and s.expires_at > now()
-      limit 1`,
-    [tokenDigest(match[1])],
-  );
-  if (!rows[0]) return null;
-  await sql.query("update native_customer_sessions set last_seen_at = now() where token_hash = $1", [tokenDigest(match[1])]);
-  return rows[0];
+  return authenticateNativeRequestWithSql(sql, request);
 }
 
 function safeAddress(input: unknown) {
@@ -83,14 +92,15 @@ function safeAddress(input: unknown) {
   const area = text("area", 120);
   const label = text("label", 40) || "Home";
   const landmark = text("landmark", 120);
+  const deliveryInstructions = text("deliveryInstructions", 240);
   const rawLatitude = typeof value.latitude === "number" && Number.isFinite(value.latitude) ? value.latitude : null;
   const rawLongitude = typeof value.longitude === "number" && Number.isFinite(value.longitude) ? value.longitude : null;
   if (!door || !street || !area || !city || !/^\d{6}$/.test(pincode)) return null;
   if ((rawLatitude === null) !== (rawLongitude === null)) return null;
   if (rawLatitude !== null && (Math.abs(rawLatitude) > 90 || Math.abs(rawLongitude!) > 180)) return null;
-  const hasPin = rawLatitude !== null && rawLongitude !== null && (rawLatitude !== 0 || rawLongitude !== 0);
-  return { label, door, street, area, landmark, city, pincode,
-    latitude: hasPin ? rawLatitude : null, longitude: hasPin ? rawLongitude : null,
+  const coords = rawLatitude !== null && rawLongitude !== null ? validateCoordinates(rawLatitude, rawLongitude) : null;
+  return { label, door, street, area, landmark, deliveryInstructions, city, pincode,
+    latitude: coords ? coords.latitude : null, longitude: coords ? coords.longitude : null,
     line: [door, street, area, landmark].filter(Boolean).join(", ") };
 }
 
@@ -110,51 +120,64 @@ export async function dispatchOrderStatusSms(
   status: string,
 ): Promise<"submitted" | "failed" | "not_configured"> {
   const outboxId = randomUUID();
-  const vars = { orderId, status: ORDER_STATUS_LABEL[status] ?? status };
-  const templateId = env("TWOFACTOR_STATUS_TEMPLATE_ID");
-  if (!templateId) {
+  const statusLabel = ORDER_STATUS_LABEL[status] ?? status;
+  const vars = { orderId, status: statusLabel };
+  const config = getTwoFactorStatusConfig();
+  if (!config) {
     await sql.query(
-      "insert into native_sms_outbox (id, order_id, recipient, template_kind, template_vars, status, error) values ($1,$2,$3,'order_status',$4::jsonb,'not_configured','Transactional DLT template is not configured')",
+      "insert into native_sms_outbox (id, order_id, recipient, template_kind, template_vars, status, error) values ($1,$2,$3,'order_status',$4::jsonb,'not_configured','2Factor transactional order-status template ID is not configured')",
       [outboxId, orderId, phone, JSON.stringify(vars)],
     );
     return "not_configured";
   }
+
   await sql.query(
     "insert into native_sms_outbox (id, order_id, recipient, template_kind, template_vars, status) values ($1,$2,$3,'order_status',$4::jsonb,'queued')",
     [outboxId, orderId, phone, JSON.stringify(vars)],
   );
-  const apiKey = env("TWOFACTOR_API_KEY");
-  if (!apiKey) {
-    await sql.query("update native_sms_outbox set status = 'not_configured', error = '2Factor API key is not configured', updated_at = now() where id = $1", [outboxId]);
-    return "not_configured";
-  }
+
   try {
-    const response = await fetch("https://2factor.in/API/V1/SMS/SEND", {
+    const response = await fetch("https://2factor.in/API/V1/ADDON_SERVICES/SEND/TSMS", {
       method: "POST",
-      headers: { "content-type": "application/json", "accept": "application/json", "X-API-Key": apiKey },
+      headers: {
+        "X-API-Key": config.apiKey,
+        "Content-Type": "application/json",
+        Accept: "application/json",
+      },
       body: JSON.stringify({
         to: phone,
-        template_id: templateId,
-        var1: vars.orderId,
-        var2: vars.status,
+        template_id: config.statusTemplateId,
+        var1: orderId,
+        var2: statusLabel,
       }),
       signal: AbortSignal.timeout(12000),
     });
-    const body = await response.json().catch(() => ({})) as {
-      status?: string; type?: string; Status?: string; message?: string; session_id?: string;
+    const body = (await response.json().catch(() => ({}))) as {
+      Status?: string;
+      Details?: string;
+      message?: string;
     };
-    const providerStatus = String(body.status ?? body.type ?? body.Status ?? "").toLowerCase();
-    const accepted = response.ok && ["success", "sent", "submitted"].includes(providerStatus);
+    const accepted = response.ok && String(body.Status ?? "").trim().toLowerCase() === "success";
     await sql.query(
       "update native_sms_outbox set status = $2, provider_message_id = $3, error = $4, updated_at = now() where id = $1",
-      [outboxId, accepted ? "submitted" : "failed", body.session_id ?? body.message ?? null,
-        accepted ? null : (body.message ?? "Provider did not accept the status message.")],
+      [
+        outboxId,
+        accepted ? "submitted" : "failed",
+        accepted ? (typeof body.Details === "string" ? body.Details.slice(0, 120) : null) : null,
+        accepted
+          ? null
+          : (typeof body.Details === "string"
+              ? body.Details.slice(0, 240)
+              : typeof body.message === "string"
+                ? body.message.slice(0, 240)
+                : "2Factor did not accept the order-status SMS."),
+      ],
     );
     return accepted ? "submitted" : "failed";
   } catch (error) {
     await sql.query(
       "update native_sms_outbox set status = 'failed', error = $2, updated_at = now() where id = $1",
-      [outboxId, error instanceof Error ? error.message.slice(0, 240) : "SMS request failed"],
+      [outboxId, error instanceof Error ? error.message.slice(0, 240) : "2Factor transactional SMS request failed"],
     );
     return "failed";
   }
@@ -249,26 +272,139 @@ export async function createNativeOrder(request: Request, body: unknown) {
   const waterCanQuantity = Number(value.waterCanQuantity ?? (value.productType === "water_can" ? value.quantity : 0));
   const milkQuantity = Number(value.milkQuantity ?? 0);
   const curdQuantity = Number(value.curdQuantity ?? 0);
-  const address = safeAddress(value.address);
+  const addressId = typeof value.addressId === "string" && value.addressId.trim() ? value.addressId.trim().slice(0, 80) : null;
+  const explicitAddress = safeAddress(value.address);
   const emptyBottlesToReturn = value.emptyBottlesToReturn !== false;
   const floorCount = Number.isInteger(value.floorCount) ? Number(value.floorCount) : 0;
+  const requestedPaymentMethod =
+    typeof value.paymentMethod === "string" && value.paymentMethod.trim()
+      ? value.paymentMethod.trim().toLowerCase()
+      : "cash_on_delivery";
+  if (requestedPaymentMethod !== "cash_on_delivery") {
+    return {
+      ok: false as const,
+      status: 503,
+      error: "Online payments are disabled pending Razorpay live verification. Use Cash on Delivery.",
+    };
+  }
 
-  if (!Number.isInteger(eggQuantity) || eggQuantity < 0 || eggQuantity > 360 ||
-      !Number.isInteger(waterCanQuantity) || waterCanQuantity < 0 || waterCanQuantity > 30 ||
+  if (!Number.isInteger(eggQuantity) || eggQuantity < 10 || eggQuantity > 360) {
+    return { ok: false as const, status: 400, error: "Minimum order is 10 fresh eggs (up to 360 per order)." };
+  }
+  if (!Number.isInteger(waterCanQuantity) || waterCanQuantity < 0 || waterCanQuantity > 30 ||
       !Number.isInteger(milkQuantity) || milkQuantity < 0 || milkQuantity > 60 ||
       !Number.isInteger(curdQuantity) || curdQuantity < 0 || curdQuantity > 60 ||
-      eggQuantity + waterCanQuantity + milkQuantity + curdQuantity === 0 ||
-      !address || floorCount < 0 || floorCount > 100) {
-    return { ok: false as const, status: 400, error: "Choose at least one product and complete the delivery address." };
+      (!addressId && !explicitAddress) || floorCount < 0 || floorCount > 100) {
+    return { ok: false as const, status: 400, error: "Choose valid product quantities and complete the delivery address." };
   }
 
   const sql = await getSql();
+  let address = explicitAddress;
+  if (addressId) {
+    const savedRows = await sql.query<Row>(
+      `select label, door, street, area, landmark, coalesce(delivery_instructions, '') as delivery_instructions, city, pincode, latitude, longitude
+         from native_customer_addresses
+        where id = $1 and customer_id = $2
+        limit 1`,
+      [addressId, customer.id],
+    );
+    const saved = savedRows[0];
+    if (!saved) {
+      return { ok: false as const, status: 403, error: "Selected delivery address was not found for your account." };
+    }
+    const coords = validateCoordinates(
+      saved.latitude === null ? null : Number(saved.latitude),
+      saved.longitude === null ? null : Number(saved.longitude),
+    );
+    address = {
+      label: String(saved.label || "Home"),
+      door: String(saved.door || ""),
+      street: String(saved.street || ""),
+      area: String(saved.area || ""),
+      landmark: String(saved.landmark || ""),
+      deliveryInstructions: typeof value.deliveryInstructions === "string"
+        ? value.deliveryInstructions.trim().slice(0, 240)
+        : String(saved.delivery_instructions || ""),
+      city: String(saved.city || ""),
+      pincode: String(saved.pincode || ""),
+      latitude: coords ? coords.latitude : null,
+      longitude: coords ? coords.longitude : null,
+      line: [saved.door, saved.street, saved.area, saved.landmark].filter(Boolean).map(String).join(", "),
+    };
+  }
+  if (!address) {
+    return { ok: false as const, status: 400, error: "Complete the delivery address before placing an order." };
+  }
+  const deliveryCoords = validateCoordinates(address.latitude, address.longitude);
+  if (!deliveryCoords) {
+    return {
+      ok: false as const,
+      status: 400,
+      error: "Please pin your delivery location on the map to verify serviceability.",
+    };
+  }
+
   const catalog = await readNativeCatalog(sql);
   if (milkQuantity > 0 && !catalog.milk.enabled) {
     return { ok: false as const, status: 409, error: "Milk is not available yet. Please refresh the product list." };
   }
   if (curdQuantity > 0 && !catalog.curd.enabled) {
     return { ok: false as const, status: 409, error: "Curd is not available yet. Please refresh the product list." };
+  }
+
+  const eligibility = await evaluateDeliveryEligibility(sql, {
+    latitude: deliveryCoords.latitude,
+    longitude: deliveryCoords.longitude,
+    quantities: {
+      egg: eggQuantity,
+      water: waterCanQuantity,
+      milk: milkQuantity,
+      curd: curdQuantity,
+    },
+    requireInventory: true,
+  });
+  if (!eligibility.deliverable || !eligibility.selectedVendor) {
+    return {
+      ok: false as const,
+      status: 409,
+      error: eligibility.customerMessage,
+    };
+  }
+  const assigned = eligibility.selectedVendor;
+
+  // Atomically reserve inventory for every requested SKU before creating the order.
+  const reserved: Array<{ productKey: "egg" | "water" | "milk" | "curd"; qty: number }> = [];
+  const requestedLines: Array<{ productKey: "egg" | "water" | "milk" | "curd"; qty: number }> = [
+    { productKey: "egg", qty: eggQuantity },
+    { productKey: "water", qty: waterCanQuantity },
+    { productKey: "milk", qty: milkQuantity },
+    { productKey: "curd", qty: curdQuantity },
+  ];
+  for (const line of requestedLines) {
+    if (line.qty <= 0) continue;
+    const deducted = await sql.query<Row>(
+      `update native_vendor_inventory
+          set stock_units = stock_units - $3, updated_at = now()
+        where vendor_id = $1 and product_key = $2 and available = true and stock_units >= $3
+        returning stock_units`,
+      [assigned.id, line.productKey, line.qty],
+    );
+    if (!deducted[0]) {
+      for (const prior of reserved) {
+        await sql.query(
+          `update native_vendor_inventory
+              set stock_units = stock_units + $3, updated_at = now()
+            where vendor_id = $1 and product_key = $2`,
+          [assigned.id, prior.productKey, prior.qty],
+        );
+      }
+      return {
+        ok: false as const,
+        status: 409,
+        error: "Partner stock changed just now. Please review your quantities and try again.",
+      };
+    }
+    reserved.push(line);
   }
 
   // Prices come from the server-side catalogue, never from the customer request.
@@ -288,24 +424,43 @@ export async function createNativeOrder(request: Request, body: unknown) {
 
   const orderId = `EG-${new Date().toISOString().slice(2, 10).replace(/-/g, "")}-${randomBytes(3).toString("hex").toUpperCase()}`;
   const deliveryOtp = String(randomInt(100000, 1000000));
+  const deliveryInstructions = typeof value.deliveryInstructions === "string"
+    ? value.deliveryInstructions.trim().slice(0, 240)
+    : address.deliveryInstructions;
+  try {
+    await sql.query(
+      `insert into native_orders
+        (id, customer_id, customer_phone, customer_name, quantity, unit_price_paise, total_paise,
+         payment_method, status, vendor_id, partner_shop, partner_name, partner_phone, delivery_otp_encrypted,
+         address_label, address_line, city, pincode, latitude, longitude, delivery_instructions,
+         delivery_zone_id, delivery_distance_meters, product_type,
+         water_can_quantity, milk_quantity, curd_quantity, milk_unit_price_paise, curd_unit_price_paise,
+         bottle_deposit_paise, empty_bottles_to_return, floor_count, floor_delivery_charge_paise, payment_status)
+       values ($1,$2,$3,$4,$5,$6,$7,'cash_on_delivery','placed',$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,
+         'egg',$22,$23,$24,$25,$26,$27,$28,$29,$30,'pending')`,
+      [orderId, customer.id, customer.phone, customer.name, eggQuantity, eggUnitPricePaise, totalPaise,
+        assigned.id, assigned.name, assigned.name, assigned.phone, encryptOtp(deliveryOtp),
+        address.label, address.line, address.city, address.pincode,
+        deliveryCoords.latitude, deliveryCoords.longitude, deliveryInstructions,
+        assigned.zoneId, assigned.distanceMeters,
+        waterCanQuantity, milkQuantity, curdQuantity,
+        milkUnitPricePaise, curdUnitPricePaise, bottleDepositPaise, emptyBottlesToReturn,
+        floorCount, floorDeliveryChargePaise],
+    );
+  } catch (err) {
+    for (const prior of reserved) {
+      await sql.query(
+        `update native_vendor_inventory
+            set stock_units = stock_units + $3, updated_at = now()
+          where vendor_id = $1 and product_key = $2`,
+        [assigned.id, prior.productKey, prior.qty],
+      );
+    }
+    throw err;
+  }
   await sql.query(
-    `insert into native_orders
-      (id, customer_id, customer_phone, customer_name, quantity, unit_price_paise, total_paise,
-       payment_method, status, partner_shop, partner_name, partner_phone, delivery_otp_encrypted,
-       address_label, address_line, city, pincode, latitude, longitude, product_type,
-       water_can_quantity, milk_quantity, curd_quantity, milk_unit_price_paise, curd_unit_price_paise,
-       bottle_deposit_paise, empty_bottles_to_return, floor_count, floor_delivery_charge_paise, payment_status)
-     values ($1,$2,$3,$4,$5,$6,$7,'cash_on_delivery','placed',$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,
-       'egg',$18,$19,$20,$21,$22,$23,$24,$25,$26,'pending')`,
-    [orderId, customer.id, customer.phone, customer.name, eggQuantity, eggUnitPricePaise, totalPaise,
-      "", "", "", encryptOtp(deliveryOtp), address.label, address.line, address.city, address.pincode,
-      address.latitude, address.longitude, waterCanQuantity, milkQuantity, curdQuantity,
-      milkUnitPricePaise, curdUnitPricePaise, bottleDepositPaise, emptyBottlesToReturn,
-      floorCount, floorDeliveryChargePaise],
-  );
-  await sql.query(
-    "insert into native_order_events (id, order_id, from_status, to_status, note, actor) values ($1,$2,null,'placed','Order placed by customer','customer')",
-    [randomUUID(), orderId],
+    "insert into native_order_events (id, order_id, from_status, to_status, note, actor) values ($1,$2,null,'placed',$3,'customer')",
+    [randomUUID(), orderId, `Order placed and routed to ${assigned.name} (${assigned.zoneName})`],
   );
   await dispatchOrderStatusSms(sql, orderId, customer.phone, "placed");
   return {
@@ -331,11 +486,16 @@ export async function createNativeOrder(request: Request, body: unknown) {
       status: "placed",
       payment: "Cash on delivery",
       paymentStatus: "pending",
-      partnerName: "",
-      partnerPhone: "",
+      partnerName: assigned.name,
+      partnerPhone: assigned.phone,
       deliveryOtp,
       addressLabel: address.label,
+      deliveryInstructions,
       deliveryAddress: [address.line, address.city, address.pincode].join(", "),
+      latitude: deliveryCoords.latitude,
+      longitude: deliveryCoords.longitude,
+      deliveryZoneName: assigned.zoneName,
+      deliveryDistanceMeters: assigned.distanceMeters,
     },
   };
 }
@@ -347,7 +507,8 @@ export async function listNativeOrders(request: Request) {
   const rows = await sql.query<Row>(
     `select id, created_at, quantity, total_paise, payment_method, payment_status, status,
             partner_name, partner_phone, delivery_otp_encrypted, address_label,
-            address_line, city, pincode, product_type, water_can_quantity, milk_quantity, curd_quantity,
+            address_line, city, pincode, latitude, longitude, coalesce(delivery_instructions, '') as delivery_instructions,
+            delivery_distance_meters, product_type, water_can_quantity, milk_quantity, curd_quantity,
             milk_unit_price_paise, curd_unit_price_paise, bottle_deposit_paise, floor_count,
             floor_delivery_charge_paise, empty_bottles_to_return,
             exists(select 1 from native_wallet_transactions t where t.order_id = native_orders.id and t.transaction_type = 'refund') as refund_applied
@@ -386,13 +547,40 @@ export async function listNativeOrders(request: Request) {
       partnerPhone: String(row.partner_phone),
       deliveryOtp: decryptOtp(String(row.delivery_otp_encrypted)),
       addressLabel: String(row.address_label),
+      deliveryInstructions: String(row.delivery_instructions ?? ""),
+      deliveryDistanceMeters: row.delivery_distance_meters === null ? null : Number(row.delivery_distance_meters),
       deliveryAddress: [row.address_line, row.city, row.pincode].filter(Boolean).join(", "),
+      latitude: row.latitude === null ? null : Number(row.latitude),
+      longitude: row.longitude === null ? null : Number(row.longitude),
       events: events.map((event) => ({
         status: event.to_status, note: event.note, at: new Date(String(event.created_at)).getTime(),
       })),
     });
   }
   return { ok: true as const, orders };
+}
+
+export async function listNativeCustomerComplaints(request: Request) {
+  requirePersistentDatabase();
+  const customer = await authenticateNativeRequest(request);
+  if (!customer) return { ok: false as const, status: 401, error: "Please log in again." };
+  const sql = await getSql();
+  const rows = await sql.query<Row>(
+    `select id, message, status, created_at
+       from native_complaints
+      where customer_id = $1
+      order by created_at desc limit 50`,
+    [customer.id],
+  );
+  return {
+    ok: true as const,
+    complaints: rows.map((row) => ({
+      id: String(row.id),
+      message: String(row.message),
+      status: String(row.status),
+      createdAt: new Date(String(row.created_at)).getTime(),
+    })),
+  };
 }
 
 export async function createNativeComplaint(request: Request, body: unknown) {
@@ -451,16 +639,17 @@ export async function saveNativeCustomerAddresses(request: Request, body: unknow
     if (!item) continue;
     await sql.query(
       `insert into native_customer_addresses
-        (id, customer_id, label, door, street, area, landmark, city, pincode, latitude, longitude, is_default, updated_at)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,now())
+        (id, customer_id, label, door, street, area, landmark, delivery_instructions, city, pincode, latitude, longitude, is_default, updated_at)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,now())
        on conflict (id) do update set
          label = excluded.label, door = excluded.door, street = excluded.street,
-         area = excluded.area, landmark = excluded.landmark, city = excluded.city,
+         area = excluded.area, landmark = excluded.landmark,
+         delivery_instructions = excluded.delivery_instructions, city = excluded.city,
          pincode = excluded.pincode, latitude = excluded.latitude, longitude = excluded.longitude,
          is_default = excluded.is_default, updated_at = now()
        where native_customer_addresses.customer_id = excluded.customer_id`,
       [item.id, customer.id, item.label, item.door, item.street, item.area, item.landmark,
-       item.city, item.pincode, item.latitude, item.longitude, item.isDefault],
+       item.deliveryInstructions, item.city, item.pincode, item.latitude, item.longitude, item.isDefault],
     );
   }
   return { ok: true as const, saved: addresses.length };
@@ -472,15 +661,32 @@ export async function listNativeCustomerAddresses(request: Request) {
   if (!customer) return { ok: false as const, status: 401, error: "Please log in again." };
   const sql = await getSql();
   const rows = await sql.query<Row>(
-    `select id, label, door, street, area, landmark, city, pincode, latitude, longitude, is_default
+    `select id, label, door, street, area, landmark, coalesce(delivery_instructions, '') as delivery_instructions,
+            city, pincode, latitude, longitude, is_default
        from native_customer_addresses where customer_id = $1 order by is_default desc, created_at asc`,
     [customer.id],
   );
-  return { ok: true as const, addresses: rows };
+  return {
+    ok: true as const,
+    addresses: rows.map((row) => ({
+      id: String(row.id),
+      label: String(row.label),
+      door: String(row.door),
+      street: String(row.street),
+      area: String(row.area),
+      landmark: String(row.landmark ?? ""),
+      deliveryInstructions: String(row.delivery_instructions ?? ""),
+      city: String(row.city),
+      pincode: String(row.pincode),
+      latitude: row.latitude === null ? null : Number(row.latitude),
+      longitude: row.longitude === null ? null : Number(row.longitude),
+      isDefault: Boolean(row.is_default),
+    })),
+  };
 }
 
 function isOperationsRequest(request: Request): boolean {
-  const expected = env("NATIVE_OPS_API_KEY");
+  const expected = getOperationsApiKey();
   const supplied = request.headers.get("x-native-ops-key") ?? "";
   if (!expected || supplied.length !== expected.length) return false;
   return timingSafeEqual(Buffer.from(supplied), Buffer.from(expected));
@@ -495,14 +701,21 @@ export async function listOperationsNativeOrders(request: Request) {
   const rows = await sql.query<Row>(
     `select id, customer_name, customer_phone, quantity, water_can_quantity, milk_quantity, curd_quantity,
             milk_unit_price_paise, curd_unit_price_paise, bottle_deposit_paise,
-            total_paise, payment_method, status,
+            total_paise, payment_method, payment_status, status,
             partner_shop, partner_name, partner_phone, address_label, address_line, city, pincode,
-            created_at, status_changed_at
+            created_at, status_changed_at,
+            (select s.status from native_sms_outbox s
+              where s.order_id = native_orders.id and s.template_kind = 'order_status'
+              order by s.created_at desc limit 1) as notification_status,
+            (select s.error from native_sms_outbox s
+              where s.order_id = native_orders.id and s.template_kind = 'order_status'
+              order by s.created_at desc limit 1) as notification_error
        from native_orders
       order by created_at desc limit 250`,
   );
   return {
     ok: true as const,
+    orderStatusSmsConfigured: Boolean(getTwoFactorStatusConfig()),
     orders: rows.map((row) => ({
       id: row.id,
       customerName: row.customer_name,
@@ -517,12 +730,15 @@ export async function listOperationsNativeOrders(request: Request) {
       bottleDepositPaise: Number(row.bottle_deposit_paise ?? 0),
       totalPaise: Number(row.total_paise),
       payment: row.payment_method,
+      paymentStatus: String(row.payment_status ?? "pending"),
       status: row.status,
       partnerShop: row.partner_shop,
       partnerName: row.partner_name,
       partnerPhone: row.partner_phone,
       addressLabel: row.address_label,
       deliveryAddress: [row.address_line, row.city, row.pincode].filter(Boolean).join(", "),
+      notificationStatus: row.notification_status ? String(row.notification_status) : "not_configured",
+      notificationError: row.notification_error ? String(row.notification_error) : null,
       createdAt: new Date(String(row.created_at)).getTime(),
       statusChangedAt: new Date(String(row.status_changed_at)).getTime(),
     })),

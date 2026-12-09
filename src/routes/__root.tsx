@@ -1,6 +1,4 @@
 import { createRootRoute, HeadContent, Outlet, Scripts } from "@tanstack/react-router";
-import { AuthProvider } from "@/lib/auth/provider";
-import { PreviewHostBridge } from "@/components/preview-host-bridge";
 import { Frame } from "@/components/eggs/frame";
 import appCss from "../styles.css?url";
 
@@ -14,6 +12,13 @@ export const Route = createRootRoute({
         name: "description",
         content: "Order fresh eggs, water cans and everyday home essentials from Spencer's Enterprises.",
       },
+      { property: "og:title", content: "Spencer's Enterprises — Deliver your Home Needs" },
+      {
+        property: "og:description",
+        content: "Order fresh eggs, water cans and everyday home essentials from Spencer's Enterprises.",
+      },
+      { property: "og:image", content: "/og.jpg" },
+      { name: "twitter:card", content: "summary_large_image" },
       { name: "theme-color", content: "#082b49" },
     ],
     links: [
@@ -23,8 +28,7 @@ export const Route = createRootRoute({
         rel: "stylesheet",
         href: "https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600&family=Noto+Sans:wght@400;500;600;700&family=Noto+Sans+Tamil:wght@400;500;600;700&display=swap",
       },
-      { rel: "manifest", href: "/__grok/manifest.webmanifest" },
-      { rel: "apple-touch-icon", href: "/__grok/icon-180.png" },
+      { rel: "apple-touch-icon", href: "/spencers-mark.jpg" },
     ],
   }),
   component: () => (
@@ -33,12 +37,9 @@ export const Route = createRootRoute({
         <HeadContent />
       </head>
       <body>
-        <PreviewHostBridge />
-        <AuthProvider>
-          <Frame>
-            <Outlet />
-          </Frame>
-        </AuthProvider>
+        <Frame>
+          <Outlet />
+        </Frame>
         <Scripts />
       </body>
     </html>

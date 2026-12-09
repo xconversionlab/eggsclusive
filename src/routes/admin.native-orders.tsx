@@ -31,6 +31,8 @@ type NativeOrder = {
   partnerPhone: string;
   addressLabel: string;
   deliveryAddress: string;
+  notificationStatus?: string;
+  notificationError?: string | null;
   createdAt: number;
   statusChangedAt: number;
 };
@@ -65,6 +67,7 @@ function NativeOrdersOperations() {
   const [updatingId, setUpdatingId] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const [orderStatusSmsConfigured, setOrderStatusSmsConfigured] = useState<boolean | null>(null);
   const [catalogDraft, setCatalogDraft] = useState<Record<CatalogKey, CatalogDraft>>({
     milk: { price: "", packLabel: "", enabled: false },
     curd: { price: "", packLabel: "", enabled: false },
@@ -84,6 +87,7 @@ function NativeOrdersOperations() {
       const data = await response.json();
       if (!response.ok || !data.ok) throw new Error(data.error || "Could not load orders.");
       setOrders(data.orders || []);
+      setOrderStatusSmsConfigured(Boolean(data.orderStatusSmsConfigured));
       setNextStatus({});
       const supportResponse = await fetch("/api/native/ops/complaints", {
         headers: { "x-native-ops-key": opsKey.trim() },
@@ -174,7 +178,9 @@ function NativeOrdersOperations() {
       const data = await response.json();
       if (!response.ok || !data.ok) throw new Error(data.error || "Could not update order.");
       setOrders((previous) => previous.map((item) =>
-        item.id === order.id ? { ...item, status: data.status, statusChangedAt: Date.now() } : item,
+        item.id === order.id
+          ? { ...item, status: data.status, notificationStatus: data.notification, statusChangedAt: Date.now() }
+          : item,
       ));
       setNextStatus((previous) => {
         const copy = { ...previous };
@@ -183,14 +189,14 @@ function NativeOrdersOperations() {
       });
       setNotice(
         data.refundApplied
-          ? "Order cancelled. The paid amount was credited to the customer's Eggsclusive wallet."
+          ? "Order cancelled. The paid amount was credited to the customer's Spencer's Enterprises wallet."
           : data.status === "cancelled"
             ? "Order cancelled. No captured payment was found, so no wallet refund was created."
             : data.notification === "submitted"
-          ? `Status updated. SMS accepted by provider for ${order.phone}.`
-          : data.notification === "not_configured"
-            ? "Status updated. Transactional SMS template/API is not configured yet."
-            : "Status updated. SMS provider did not accept the alert; check provider setup and outbox.",
+              ? `Status updated. SMS accepted by provider for ${order.phone}.`
+              : data.notification === "not_configured"
+                ? "Status updated in timeline. Order-status SMS is not configured (set TWOFACTOR_STATUS_TEMPLATE_ID; recorded as not_configured in SMS outbox)."
+                : "Status updated in timeline. 2Factor did not accept the SMS alert; check template/DLT mapping and outbox.",
       );
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not update order.");
@@ -203,7 +209,7 @@ function NativeOrdersOperations() {
     <main className="min-h-screen bg-[#f4f7fb] px-4 py-6 text-[#14243a] md:px-8">
       <div className="mx-auto flex max-w-5xl flex-col gap-5">
         <header className="rounded-3xl bg-[#07172e] p-6 text-white">
-          <p className="text-xs font-bold uppercase tracking-[.2em] text-sky-300">Eggsclusive · Spencer's Enterprises Operations</p>
+          <p className="text-xs font-bold uppercase tracking-[.2em] text-sky-300">Spencer&apos;s Enterprises · Operations</p>
           <h1 className="mt-2 text-3xl font-extrabold">Order status desk</h1>
           <p className="mt-2 max-w-2xl text-sm text-white/70">
             Review native-app orders, update delivery progress and trigger the configured customer status message.
@@ -319,6 +325,12 @@ function NativeOrdersOperations() {
           </button>
         </section>
 
+        {orderStatusSmsConfigured === false ? (
+          <div role="status" className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900">
+            <strong>Order-status SMS: Not configured.</strong> Set <code>TWOFACTOR_STATUS_TEMPLATE_ID</code> (approved DLT transactional template) alongside <code>TWOFACTOR_API_KEY</code> to enable transactional order alerts. Until then, updates save to the order timeline and log <code>not_configured</code> in <code>native_sms_outbox</code>.
+          </div>
+        ) : null}
+
         {orders.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-[#cbd6e4] bg-white p-10 text-center text-sm text-[#6b7a90]">
             Enter the operations key and load orders to begin.
@@ -381,6 +393,16 @@ function NativeOrdersOperations() {
               <div className="sm:col-span-2">
                 <p className="text-xs font-bold uppercase tracking-wide text-[#6b7a90]">Delivery address</p>
                 <p className="mt-1">{order.addressLabel} · {order.deliveryAddress}</p>
+              </div>
+              <div className="sm:col-span-2">
+                <p className="text-xs font-bold uppercase tracking-wide text-[#6b7a90]">Order-status SMS alert</p>
+                <p className="mt-1 text-xs font-semibold text-amber-800">
+                  {order.notificationStatus === "submitted"
+                    ? "Submitted to provider"
+                    : order.notificationStatus === "failed"
+                      ? `Failed${order.notificationError ? `: ${order.notificationError}` : ""}`
+                      : "Not configured (status logged as not_configured; visible in customer app timeline)"}
+                </p>
               </div>
             </div>
             <div className="mt-4 flex flex-col gap-2 border-t border-[#edf1f6] pt-4 sm:flex-row">

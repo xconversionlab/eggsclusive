@@ -1,10 +1,22 @@
 import { createFileRoute } from "@tanstack/react-router";
+import { apiJson } from "@/lib/native-api.server";
+import { isSameOriginRequest } from "@/lib/customer-otp.server";
 import {
-  apiJson,
-} from "@/lib/native-api.server";
-import {
-  requestVendorOtp, verifyVendorOtp, getVendorSession, listVendorOrders, getVendorStock,
-  updateVendorOrderStatus, updateVendorStock, updateVendorProfile, logoutVendor,
+  clearVendorSessionCookie,
+  getVendorCoverage,
+  getVendorSession,
+  getVendorStock,
+  listVendorOrders,
+  logoutVendor,
+  requestVendorOtp,
+  submitVendorCoverageRequest,
+  updateVendorLocation,
+  updateVendorOrderStatus,
+  updateVendorProfile,
+  updateVendorStock,
+  vendorAuthJson,
+  vendorSessionCookie,
+  verifyVendorOtp,
 } from "@/lib/vendor-api.server";
 
 export const Route = createFileRoute("/api/vendor/$")({
@@ -25,6 +37,10 @@ export const Route = createFileRoute("/api/vendor/$")({
             const result = await getVendorStock(request);
             return result.ok ? apiJson(result) : apiJson({ ok: false, error: result.error }, result.status);
           }
+          if (pathname === "/api/vendor/coverage") {
+            const result = await getVendorCoverage(request);
+            return result.ok ? apiJson(result) : apiJson({ ok: false, error: result.error }, result.status);
+          }
           return apiJson({ ok: false, error: "Not found." }, 404);
         } catch (error) {
           const message = error instanceof Error ? error.message : "request_failed";
@@ -39,6 +55,9 @@ export const Route = createFileRoute("/api/vendor/$")({
       },
       POST: async ({ request }) => {
         const pathname = new URL(request.url).pathname;
+        if (!request.headers.get("authorization") && !isSameOriginRequest(request)) {
+          return apiJson({ ok: false, error: "Request origin could not be verified." }, 403);
+        }
         let body: unknown;
         try {
           body = await request.json();
@@ -56,10 +75,18 @@ export const Route = createFileRoute("/api/vendor/$")({
           if (pathname === "/api/vendor/auth/verify-otp") {
             const value = body as Record<string, unknown>;
             const result = await verifyVendorOtp(value?.phone, value?.code, value?.name);
-            return result.ok ? apiJson(result) : apiJson({ ok: false, error: result.error }, result.status);
+            if (!result.ok) {
+              return apiJson({ ok: false, error: result.error }, result.status);
+            }
+            return vendorAuthJson(result, 200, {
+              "Set-Cookie": vendorSessionCookie(result.token),
+            });
           }
           if (pathname === "/api/vendor/logout") {
-            return apiJson(await logoutVendor(request));
+            const result = await logoutVendor(request);
+            return vendorAuthJson(result, 200, {
+              "Set-Cookie": clearVendorSessionCookie(),
+            });
           }
           if (pathname === "/api/vendor/stock") {
             const result = await updateVendorStock(request, body);
@@ -68,6 +95,14 @@ export const Route = createFileRoute("/api/vendor/$")({
           if (pathname === "/api/vendor/profile") {
             const result = await updateVendorProfile(request, body);
             return result.ok ? apiJson(result) : apiJson({ ok: false, error: result.error }, result.status);
+          }
+          if (pathname === "/api/vendor/location") {
+            const result = await updateVendorLocation(request, body);
+            return result.ok ? apiJson(result) : apiJson({ ok: false, error: result.error }, result.status);
+          }
+          if (pathname === "/api/vendor/coverage/requests") {
+            const result = await submitVendorCoverageRequest(request, body);
+            return result.ok ? apiJson(result, 201) : apiJson({ ok: false, error: result.error }, result.status);
           }
           const orderPrefix = "/api/vendor/orders/";
           if (pathname.startsWith(orderPrefix) && pathname.endsWith("/status")) {

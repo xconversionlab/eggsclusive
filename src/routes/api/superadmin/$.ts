@@ -5,6 +5,15 @@ import {
   listSuperAdminVendors,
   createSuperAdminVendor,
   setSuperAdminVendorStatus,
+  setSuperAdminVendorLocation,
+  setSuperAdminVendorPriority,
+  setSuperAdminVendorAcceptingOrders,
+  getSuperAdminCoverage,
+  createSuperAdminZone,
+  updateSuperAdminZone,
+  deleteSuperAdminZone,
+  reviewSuperAdminCoverageRequest,
+  checkSuperAdminCoverage,
   assignSuperAdminOrder,
   listSuperAdminOrders,
   listSuperAdminComplaints,
@@ -39,6 +48,7 @@ export const Route = createFileRoute("/api/superadmin/$")({
             "/api/superadmin/complaints": listSuperAdminComplaints,
             "/api/superadmin/inventory": listSuperAdminInventory,
             "/api/superadmin/catalog": getSuperAdminCatalog,
+            "/api/superadmin/coverage": getSuperAdminCoverage,
           };
           const handler = handlers[pathname];
           if (!handler) return apiJson({ ok: false, error: "Not found." }, 404);
@@ -63,9 +73,56 @@ export const Route = createFileRoute("/api/superadmin/$")({
           }
 
           const vendorPrefix = "/api/superadmin/vendors/";
-          if (pathname.startsWith(vendorPrefix) && pathname.endsWith("/status")) {
-            const vendorId = decodeURIComponent(pathname.slice(vendorPrefix.length, -"/status".length));
-            const result = await setSuperAdminVendorStatus(request, vendorId, body);
+          if (pathname.startsWith(vendorPrefix)) {
+            if (pathname.endsWith("/status")) {
+              const vendorId = decodeURIComponent(pathname.slice(vendorPrefix.length, -"/status".length));
+              const result = await setSuperAdminVendorStatus(request, vendorId, body);
+              return result.ok ? apiJson(result) : apiJson({ ok: false, error: result.error }, result.status);
+            }
+            if (pathname.endsWith("/location")) {
+              const vendorId = decodeURIComponent(pathname.slice(vendorPrefix.length, -"/location".length));
+              const result = await setSuperAdminVendorLocation(request, vendorId, body);
+              return result.ok ? apiJson(result) : apiJson({ ok: false, error: result.error }, result.status);
+            }
+            if (pathname.endsWith("/priority")) {
+              const vendorId = decodeURIComponent(pathname.slice(vendorPrefix.length, -"/priority".length));
+              const result = await setSuperAdminVendorPriority(request, vendorId, body);
+              return result.ok ? apiJson(result) : apiJson({ ok: false, error: result.error }, result.status);
+            }
+            if (pathname.endsWith("/accepting-orders")) {
+              const vendorId = decodeURIComponent(pathname.slice(vendorPrefix.length, -"/accepting-orders".length));
+              const result = await setSuperAdminVendorAcceptingOrders(request, vendorId, body);
+              return result.ok ? apiJson(result) : apiJson({ ok: false, error: result.error }, result.status);
+            }
+          }
+
+          if (pathname === "/api/superadmin/zones") {
+            const result = await createSuperAdminZone(request, body);
+            return result.ok ? apiJson(result, 201) : apiJson({ ok: false, error: result.error }, result.status);
+          }
+          const zonePrefix = "/api/superadmin/zones/";
+          if (pathname.startsWith(zonePrefix)) {
+            if (pathname.endsWith("/delete")) {
+              const zoneId = decodeURIComponent(pathname.slice(zonePrefix.length, -"/delete".length));
+              const result = await deleteSuperAdminZone(request, zoneId);
+              return result.ok ? apiJson(result) : apiJson({ ok: false, error: result.error }, result.status);
+            }
+            const zoneId = decodeURIComponent(pathname.slice(zonePrefix.length));
+            if (zoneId && !zoneId.includes("/")) {
+              const result = await updateSuperAdminZone(request, zoneId, body);
+              return result.ok ? apiJson(result) : apiJson({ ok: false, error: result.error }, result.status);
+            }
+          }
+
+          const reqPrefix = "/api/superadmin/coverage-requests/";
+          if (pathname.startsWith(reqPrefix) && pathname.endsWith("/review")) {
+            const reqId = decodeURIComponent(pathname.slice(reqPrefix.length, -"/review".length));
+            const result = await reviewSuperAdminCoverageRequest(request, reqId, body);
+            return result.ok ? apiJson(result) : apiJson({ ok: false, error: result.error }, result.status);
+          }
+
+          if (pathname === "/api/superadmin/coverage/check") {
+            const result = await checkSuperAdminCoverage(request, body);
             return result.ok ? apiJson(result) : apiJson({ ok: false, error: result.error }, result.status);
           }
 
