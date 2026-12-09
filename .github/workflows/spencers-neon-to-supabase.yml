@@ -1,0 +1,50 @@
+name: Complete Spencer's Neon to Supabase data migration
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: spencers-database-migration
+  cancel-in-progress: false
+jobs:
+  migrate:
+    runs-on: ubuntu-latest
+    container: postgres:18
+    timeout-minutes: 15
+    env:
+      SOURCE_DATABASE_URL: ${{ secrets.SPENCERS_NEON_DATABASE_URL }}
+      TARGET_DATABASE_URL: ${{ secrets.SPENCERS_SUPABASE_DATABASE_URL }}
+    steps:
+      - name: Check credentials and destination
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$SOURCE_DATABASE_URL" || { echo 'Missing SPENCERS_NEON_DATABASE_URL'; exit 1; }
+          test -n "$TARGET_DATABASE_URL" || { echo 'Missing SPENCERS_SUPABASE_DATABASE_URL'; exit 1; }
+          for table in native_orders native_order_events native_sms_outbox; do
+            rows=$(psql "$TARGET_DATABASE_URL" -X -A -t -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM public.$table")
+            test "$rows" = 0 || { echo "Destination $table has $rows rows; stopping to avoid duplicates"; exit 1; }
+          done
+      - name: Transfer pending order records in a transaction
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          trap 'rm -f /tmp/spencers-pending-data.sql' EXIT
+          pg_dump "$SOURCE_DATABASE_URL" --data-only --column-inserts --no-owner --no-privileges \
+            --table=public.native_orders \
+            --table=public.native_order_events \
+            --table=public.native_sms_outbox \
+            --file=/tmp/spencers-pending-data.sql
+          { printf 'BEGIN;\n'; cat /tmp/spencers-pending-data.sql; printf '\nCOMMIT;\n'; } | psql "$TARGET_DATABASE_URL" -X -q -v ON_ERROR_STOP=1 >/dev/null
+      - name: Verify transferred record counts
+        shell: bash
+        run: |
+          set -euo pipefail
+          for table in native_orders native_order_events native_sms_outbox; do
+            source_count=$(psql "$SOURCE_DATABASE_URL" -X -A -t -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM public.$table")
+            target_count=$(psql "$TARGET_DATABASE_URL" -X -A -t -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM public.$table")
+            echo "$table: source=$source_count target=$target_count"
+            test "$source_count" = "$target_count" || { echo 'Count mismatch: migration incomplete'; exit 1; }
+          done
+          echo 'Order data transfer verified. Production cutover is a separate step.'
