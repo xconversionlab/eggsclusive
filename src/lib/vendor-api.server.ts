@@ -218,7 +218,7 @@ export async function listVendorOrders(request: Request) {
   const sql = await getSql();
   const rows = await sql.query<Row>(
     "select id,customer_name,customer_phone,quantity,unit_price_paise,water_can_quantity,milk_quantity,curd_quantity," +
-    "milk_unit_price_paise,curd_unit_price_paise,bottle_deposit_paise,empty_bottles_to_return,total_paise," +
+    "milk_unit_price_paise,curd_unit_price_paise,bottle_deposit_paise,additional_items,empty_bottles_to_return,total_paise," +
     "payment_method,payment_status,status,address_label,address_line,city,pincode,latitude,longitude," +
     "coalesce(delivery_instructions,'') as delivery_instructions,delivery_distance_meters,created_at,status_changed_at " +
     "from native_orders where vendor_id=$1 order by created_at desc limit 250",
@@ -290,17 +290,19 @@ export async function updateVendorOrderStatus(orderId: string, request: Request,
     const reason = note || "Vendor unable to fulfil the order";
     const updated = await sql.query<Row>(
       "update native_orders set vendor_id=null,partner_shop='',partner_name='',partner_phone='',updated_at=now(),status_changed_at=now() " +
-      "where id=$1 and vendor_id=$2 and status='placed' returning id, quantity, water_can_quantity, milk_quantity, curd_quantity, delivery_zone_id",
+      "where id=$1 and vendor_id=$2 and status='placed' returning id, quantity, water_can_quantity, milk_quantity, curd_quantity, additional_items, delivery_zone_id",
       [orderId, auth.vendor.id],
     );
     if (!updated[0]) return { ok: false as const, status: 409, error: "Order changed elsewhere. Refresh and try again." };
     // Restore stock reserved at order placement if zone-routed.
     if (updated[0].delivery_zone_id) {
-      const restockLines: Array<{ key: "egg" | "water" | "milk" | "curd"; qty: number }> = [
+      const restockLines: Array<{ key: string; qty: number }> = [
         { key: "egg", qty: Number(updated[0].quantity ?? 0) },
         { key: "water", qty: Number(updated[0].water_can_quantity ?? 0) },
         { key: "milk", qty: Number(updated[0].milk_quantity ?? 0) },
         { key: "curd", qty: Number(updated[0].curd_quantity ?? 0) },
+        ...((Array.isArray(updated[0].additional_items) ? updated[0].additional_items : []) as Array<{ productKey: string; quantity: number }>)
+          .map((item) => ({ key: item.productKey, qty: Number(item.quantity) })),
       ];
       for (const line of restockLines) {
         if (line.qty <= 0) continue;
