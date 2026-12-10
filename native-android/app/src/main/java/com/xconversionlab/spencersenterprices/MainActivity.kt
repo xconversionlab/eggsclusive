@@ -343,10 +343,10 @@ private fun SpencersApp() {
                     deliveryAddress = remote.optString("deliveryAddress", profile.address),
                     productType = "egg",
                     waterCanQuantity = remote.optInt("waterCanQuantity", if (waterCanIncluded) waterQuantity else 0),
-                    milkQuantity = remote.optInt("milkQuantity", milkQuantity),
-                    curdQuantity = remote.optInt("curdQuantity", curdQuantity),
-                    milkUnitPricePaise = remote.optInt("milkUnitPricePaise", milkCatalog.unitPricePaise),
-                    curdUnitPricePaise = remote.optInt("curdUnitPricePaise", curdCatalog.unitPricePaise),
+                    milkQuantity = remote.optInt("milkQuantity", 0),
+                    curdQuantity = remote.optInt("curdQuantity", 0),
+                    milkUnitPricePaise = remote.optInt("milkUnitPricePaise", 0),
+                    curdUnitPricePaise = remote.optInt("curdUnitPricePaise", 0),
                     bottleDepositPaise = remote.optInt("bottleDepositPaise", bottleDeposit),
                     floorCount = remote.optInt("floorCount", 0),
                     additionalItems = remote.optJSONArray("additionalItems")?.let { array ->
@@ -745,6 +745,62 @@ private fun ProductSummaryRow(label: String, amountPaise: Int) {
 }
 
 @Composable
+private fun DynamicProductCard(
+    product: CatalogProduct,
+    quantity: Int,
+    onQuantityChange: (Int) -> Unit,
+) {
+    val lineTotal = quantity * product.unitPricePaise
+    Card(
+        colors = CardDefaults.cardColors(containerColor = if (product.enabled) Color.White else Color(0xFFF5F7FA)),
+        shape = RoundedCornerShape(21.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+        modifier = Modifier.fillMaxWidth(),
+        border = androidx.compose.foundation.BorderStroke(1.dp, Line),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Box(Modifier.size(54.dp).clip(RoundedCornerShape(15.dp)).background(PaleBlue), contentAlignment = Alignment.Center) {
+                    Text(product.iconEmoji, fontSize = 29.sp)
+                }
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(product.productName, color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
+                    Text(
+                        if (product.enabled) "${product.packLabel} · ${money(product.unitPricePaise)}"
+                        else "Currently unavailable",
+                        color = if (product.enabled) Blue else Muted,
+                        fontWeight = if (product.enabled) FontWeight.Bold else FontWeight.Medium,
+                        fontSize = 11.sp,
+                    )
+                }
+                Column(horizontalAlignment = Alignment.End) {
+                    if (product.enabled) {
+                        Text(if (quantity > 0) money(lineTotal) else "Add +", color = Navy, fontWeight = FontWeight.ExtraBold)
+                    } else {
+                        Text("Unavailable", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+            if (product.enabled) {
+                Divider(color = Line)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("Quantity", color = Navy, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(13.dp)) {
+                        RoundAction(Icons.Filled.Remove, "Decrease ${product.productName} quantity", quantity > 0) {
+                            onQuantityChange(quantity - 1)
+                        }
+                        Text("$quantity", color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
+                        RoundAction(Icons.Filled.Add, "Increase ${product.productName} quantity", quantity < product.maxPerOrder) {
+                            onQuantityChange(quantity + 1)
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun ConfiguredProductCard(
     title: String,
     emoji: String,
@@ -871,11 +927,11 @@ private fun OrderScreen(
                                 contentScale = ContentScale.Fit,
                             )
                         }
-                        Text("Fresh Egg", color = Navy, fontWeight = FontWeight.Bold, fontSize = 10.sp)
+                        Text(eggProduct?.productName ?: "Fresh Egg", color = Navy, fontWeight = FontWeight.Bold, fontSize = 10.sp)
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("Fresh Egg", color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 19.sp)
-                        Text("₹7 per egg", color = Blue, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                        Text(eggProduct?.productName ?: "Fresh Egg", color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 19.sp)
+                        Text("${money(eggPrice)} per unit", color = Blue, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         Text(money(eggTotal), color = Navy, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
@@ -933,7 +989,7 @@ private fun OrderScreen(
         ) {
             Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Row(
-                    Modifier.fillMaxWidth().clickable { onWaterCanToggle(!waterCanIncluded) },
+                    Modifier.fillMaxWidth().clickable(enabled = waterProduct?.enabled != false) { onWaterCanToggle(!waterCanIncluded) },
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
@@ -1172,6 +1228,7 @@ private fun ActivityScreen(
                                 }
                                 if (order.milkQuantity > 0) Text("Milk × ${order.milkQuantity}", color = Ink, fontSize = 12.sp)
                                 if (order.curdQuantity > 0) Text("Curd × ${order.curdQuantity}", color = Ink, fontSize = 12.sp)
+                                order.additionalItems.forEach { line -> Text("${line.iconEmoji} ${line.productName} × ${line.quantity}", color = Ink, fontSize = 12.sp) }
                                 if (order.quantity > 0) Text("Fresh Egg × ${order.quantity}", color = Ink, fontSize = 12.sp)
                             }
                             Text(money(order.totalPaise), color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
@@ -1828,6 +1885,20 @@ private fun loadOrders(prefs: SharedPreferences): List<CustomerOrder> = try {
             productType = item.optString("productType", "egg"),
             bottleDepositPaise = item.optInt("bottleDepositPaise", 0),
             floorCount = item.optInt("floorCount", 0),
+            additionalItems = item.optJSONArray("additionalItems")?.let { array ->
+                (0 until array.length()).map { index ->
+                    val line = array.getJSONObject(index)
+                    AdditionalOrderLine(
+                        productKey = line.optString("productKey"),
+                        productName = line.optString("productName"),
+                        iconEmoji = line.optString("iconEmoji", "📦"),
+                        packLabel = line.optString("packLabel"),
+                        unitPricePaise = line.optInt("unitPricePaise"),
+                        quantity = line.optInt("quantity"),
+                        lineTotalPaise = line.optInt("lineTotalPaise"),
+                    )
+                }
+            }.orEmpty(),
         )
     }.sortedByDescending { it.createdAt }
 } catch (_: Exception) { emptyList() }
@@ -1846,6 +1917,16 @@ private fun saveOrders(prefs: SharedPreferences, orders: List<CustomerOrder>) {
             put("deliveryAddress", order.deliveryAddress); put("refundApplied", order.refundApplied)
             put("productType", order.productType); put("bottleDepositPaise", order.bottleDepositPaise)
             put("floorCount", order.floorCount)
+            put("additionalItems", JSONArray().apply {
+                order.additionalItems.forEach { line ->
+                    put(JSONObject().apply {
+                        put("productKey", line.productKey); put("productName", line.productName)
+                        put("iconEmoji", line.iconEmoji); put("packLabel", line.packLabel)
+                        put("unitPricePaise", line.unitPricePaise); put("quantity", line.quantity)
+                        put("lineTotalPaise", line.lineTotalPaise)
+                    })
+                }
+            })
         })
     }
     prefs.edit().putString("orders", array.toString()).apply()
