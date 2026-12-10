@@ -387,7 +387,7 @@ export async function createNativeOrder(request: Request, body: unknown) {
     const key = typeof item.productKey === "string" ? item.productKey.trim() : "";
     const quantity = Number(item.quantity);
     const product = catalogByKey.get(key);
-    if (!product || ["egg", "water", "milk", "curd"].includes(key) || !product.enabled ||
+    if (!product || ["egg", "water"].includes(key) || !product.enabled ||
         !Number.isInteger(quantity) || quantity < 0 || quantity > product.maxPerOrder) {
       return { ok: false as const, status: 400, error: "One of the selected products is unavailable or has an invalid quantity." };
     }
@@ -599,6 +599,7 @@ export async function listNativeOrders(request: Request) {
       waterCanQuantity: Number(row.water_can_quantity ?? 0),
       milkQuantity: Number(row.milk_quantity ?? 0),
       curdQuantity: Number(row.curd_quantity ?? 0),
+      additionalItems: Array.isArray(row.additional_items) ? row.additional_items : (typeof row.additional_items === "string" ? JSON.parse(row.additional_items) : []),
       milkUnitPricePaise: Number(row.milk_unit_price_paise ?? 0),
       curdUnitPricePaise: Number(row.curd_unit_price_paise ?? 0),
       bottleDepositPaise: Number(row.bottle_deposit_paise ?? 0),
