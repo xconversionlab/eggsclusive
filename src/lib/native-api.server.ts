@@ -75,7 +75,7 @@ async function markRazorpayPaymentPaid(
   const rows = await sql.query<Row>(
     `update native_orders
         set payment_status = 'paid', razorpay_payment_id = $2, payment_verified_at = now(), updated_at = now()
-      where razorpay_order_id = $1 and payment_method = 'razorpay' and payment_status <> 'paid'
+      where razorpay_order_id = $1 and payment_method = 'razorpay' and payment_status in ('created','failed','pending')
       returning id, customer_phone`,
     [razorpayOrderId, paymentId],
   );
@@ -209,7 +209,7 @@ export async function handleRazorpayWebhook(rawBody: string, signature: string |
       const razorpayOrderId = String(paymentEntity.order_id ?? "");
       if (razorpayOrderId) {
         await sql.query(
-          "update native_orders set payment_status='failed', updated_at=now() where razorpay_order_id=$1 and payment_method='razorpay' and payment_status <> 'paid'",
+          "update native_orders set payment_status='failed', updated_at=now() where razorpay_order_id=$1 and payment_method='razorpay' and payment_status in ('created','failed','pending')",
           [razorpayOrderId],
         );
       }
@@ -893,6 +893,9 @@ export async function updateNativeOrderStatus(orderId: string, request: Request,
   }
   if (current[0].status === "delivered") {
     return { ok: false as const, status: 409, error: "A delivered order cannot be cancelled or moved backwards." };
+  }
+  if (current[0].payment_method === "razorpay" && current[0].payment_status !== "paid" && status !== "cancelled") {
+    return { ok: false as const, status: 409, error: "This Razorpay order cannot be processed until its payment is confirmed." };
   }
   const note = typeof value.note === "string" ? value.note.trim().slice(0, 240) : "";
 
