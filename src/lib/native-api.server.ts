@@ -131,7 +131,7 @@ export async function verifyRazorpayPayment(request: Request, body: unknown) {
     return { ok: false as const, status: 400, error: "Razorpay payment signature verification failed." };
   }
 
-  const payment = await razorpayRequest<{
+  let payment = await razorpayRequest<{
     id: string; order_id: string; amount: number; currency: string; status: string; captured: boolean;
   }>(`payments/${paymentId}`);
   if (payment.order_id !== suppliedOrderId ||
@@ -139,8 +139,15 @@ export async function verifyRazorpayPayment(request: Request, body: unknown) {
       payment.currency !== "INR") {
     return { ok: false as const, status: 400, error: "Payment details do not match this order." };
   }
+  // Support accounts configured for manual capture as well as automatic capture.
+  if (payment.status === "authorized" && payment.captured !== true) {
+    payment = await razorpayRequest<typeof payment>(`payments/${paymentId}/capture`, {
+      method: "POST",
+      body: JSON.stringify({ amount: Number(order.total_paise), currency: "INR" }),
+    });
+  }
   if (payment.status !== "captured" || payment.captured !== true) {
-    return { ok: false as const, status: 409, error: "Payment has not been captured yet. Please refresh your order status." };
+    return { ok: false as const, status: 409, error: "Payment is not captured yet. Your order will remain unconfirmed until capture is complete." };
   }
   await markRazorpayPaymentPaid(sql, suppliedOrderId, paymentId);
   return { ok: true as const, orderId: localOrderId, paymentStatus: "paid" };
