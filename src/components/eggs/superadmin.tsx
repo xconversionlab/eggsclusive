@@ -672,8 +672,14 @@ export function SuperAdminApp() {
       "catalog",
       "/catalog",
       payload,
-      (result) => {
+      async (result) => {
         if (result.catalog) setCatalogDraft(result.catalog);
+        const refreshed = await api<{ inventory: InventoryRow[] }>(secret, "/inventory");
+        setInventory(refreshed.inventory);
+        setInventoryDraft(Object.fromEntries(refreshed.inventory.map((item) => [
+          item.vendorId + ":" + item.productKey,
+          { stockUnits: String(item.stockUnits), lowStockAt: String(item.lowStockAt), available: item.available },
+        ])));
       },
       "Customer catalogue saved. New products are now available for vendor stock setup.",
     );
@@ -1733,7 +1739,7 @@ export function SuperAdminApp() {
                       </label>
                       <label className="text-[11px] font-bold text-slate-500">
                         Product ID
-                        <input required pattern="[a-z][a-z0-9_]{1,39}" title="Use lowercase letters, numbers and underscores; start with a letter." value={item.productKey} onChange={(e) => updateCatalogProduct(item.productKey, { productKey: e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, "_") })} className="mt-1 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900"/>
+                        <input required pattern="[a-z][a-z0-9_]{1,39}" title="Use lowercase letters, numbers and underscores; start with a letter." value={item.productKey} readOnly={Boolean(item.updatedAt)} onChange={(e) => updateCatalogProduct(item.productKey, { productKey: e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, "_") })} className="mt-1 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900"/>
                       </label>
                       <label className="text-[11px] font-bold text-slate-500">
                         Icon
