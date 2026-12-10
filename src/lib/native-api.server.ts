@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import { getSql, dbSource } from "./db";
 import { requestCustomerOtp, verifyCustomerOtp } from "./customer-otp.server";
 
@@ -16,6 +16,211 @@ function secret(): string {
 
 export function apiJson(body: unknown, status = 200): Response {
   return Response.json(body, { status, headers: { "Cache-Control": "no-store" } });
+}
+
+type RazorpayOrder = {
+  id: string;
+  amount: number;
+  currency: string;
+  status: string;
+};
+
+function razorpayCredentials() {
+  const keyId = env("RAZORPAY_KEY_ID");
+  const keySecret = env("RAZORPAY_KEY_SECRET");
+  const webhookSecret = env("RAZORPAY_WEBHOOK_SECRET");
+  if (!keyId || !keySecret) throw new Error("razorpay_not_configured");
+  if (!/^rzp_live_[A-Za-z0-9]+$/.test(keyId)) {
+    throw new Error("razorpay_live_key_id_invalid");
+  }
+  return { keyId, keySecret, webhookSecret };
+}
+
+async function razorpayRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const { keyId, keySecret } = razorpayCredentials();
+  const response = await fetch(`https://api.razorpay.com/v1/${path.replace(/^\/+/, "")}`, {
+    ...init,
+    headers: {
+      Authorization: "Basic " + Buffer.from(`${keyId}:${keySecret}`).toString("base64"),
+      Accept: "application/json",
+      ...(init.body ? { "Content-Type": "application/json" } : {}),
+      ...(init.headers ?? {}),
+    },
+    signal: init.signal ?? AbortSignal.timeout(15000),
+  });
+  const payload = await response.json().catch(() => ({})) as T & { error?: { description?: string } };
+  if (!response.ok) {
+    console.error("[razorpay] API request rejected", {
+      path,
+      status: response.status,
+      description: payload.error?.description?.slice(0, 180) ?? "Provider request failed",
+    });
+    throw new Error("razorpay_request_failed");
+  }
+  return payload;
+}
+
+function constantTimeHexEqual(left: string, right: string): boolean {
+  if (!/^[a-f0-9]{64}$/i.test(left) || !/^[a-f0-9]{64}$/i.test(right)) return false;
+  const a = Buffer.from(left, "hex");
+  const b = Buffer.from(right, "hex");
+  return a.length === b.length && timingSafeEqual(a, b);
+}
+
+async function markRazorpayPaymentPaid(
+  sql: Awaited<ReturnType<typeof getSql>>,
+  razorpayOrderId: string,
+  paymentId: string,
+): Promise<{ marked: boolean; orderId: string | null }> {
+  const rows = await sql.query<Row>(
+    `update native_orders
+        set payment_status = 'paid', razorpay_payment_id = $2, payment_verified_at = now(), updated_at = now()
+      where razorpay_order_id = $1 and payment_method = 'razorpay' and payment_status <> 'paid'
+      returning id, customer_phone`,
+    [razorpayOrderId, paymentId],
+  );
+  if (!rows[0]) {
+    const existing = await sql.query<Row>(
+      "select id, payment_status from native_orders where razorpay_order_id = $1 and payment_method = 'razorpay' limit 1",
+      [razorpayOrderId],
+    );
+    if (!existing[0]) return { marked: false, orderId: null };
+    return { marked: false, orderId: String(existing[0].id) };
+  }
+  const orderId = String(rows[0].id);
+  await sql.query(
+    "insert into native_order_events (id, order_id, from_status, to_status, note, actor) values ($1,$2,'placed','placed','Razorpay payment captured','payment_gateway')",
+    [randomUUID(), orderId],
+  );
+  await dispatchOrderStatusSms(sql, orderId, String(rows[0].customer_phone), "placed");
+  return { marked: true, orderId };
+}
+
+export async function verifyRazorpayPayment(request: Request, body: unknown) {
+  requirePersistentDatabase();
+  const customer = await authenticateNativeRequest(request);
+  if (!customer) return { ok: false as const, status: 401, error: "Please log in again." };
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return { ok: false as const, status: 400, error: "Invalid payment verification details." };
+  }
+  const value = body as Record<string, unknown>;
+  const localOrderId = typeof value.orderId === "string" ? value.orderId.trim() : "";
+  const paymentId = typeof value.razorpay_payment_id === "string" ? value.razorpay_payment_id.trim() : "";
+  const suppliedOrderId = typeof value.razorpay_order_id === "string" ? value.razorpay_order_id.trim() : "";
+  const signature = typeof value.razorpay_signature === "string" ? value.razorpay_signature.trim() : "";
+  if (!localOrderId || !/^pay_[A-Za-z0-9]+$/.test(paymentId) || !/^order_[A-Za-z0-9]+$/.test(suppliedOrderId) || !signature) {
+    return { ok: false as const, status: 400, error: "Payment details are incomplete." };
+  }
+
+  const sql = await getSql();
+  const rows = await sql.query<Row>(
+    "select id, razorpay_order_id, total_paise, payment_status from native_orders where id=$1 and customer_id=$2 and payment_method='razorpay' limit 1",
+    [localOrderId, customer.id],
+  );
+  const order = rows[0];
+  if (!order || String(order.razorpay_order_id ?? "") !== suppliedOrderId) {
+    return { ok: false as const, status: 404, error: "Payment order not found." };
+  }
+  if (String(order.payment_status) === "paid") {
+    return { ok: true as const, orderId: localOrderId, paymentStatus: "paid", alreadyVerified: true };
+  }
+
+  const { keySecret } = razorpayCredentials();
+  const expected = createHmac("sha256", keySecret).update(`${String(order.razorpay_order_id)}|${paymentId}`).digest("hex");
+  if (!constantTimeHexEqual(expected, signature)) {
+    return { ok: false as const, status: 400, error: "Razorpay payment signature verification failed." };
+  }
+
+  const payment = await razorpayRequest<{
+    id: string; order_id: string; amount: number; currency: string; status: string; captured: boolean;
+  }>(`payments/${paymentId}`);
+  if (payment.order_id !== suppliedOrderId ||
+      Number(payment.amount) !== Number(order.total_paise) ||
+      payment.currency !== "INR") {
+    return { ok: false as const, status: 400, error: "Payment details do not match this order." };
+  }
+  if (payment.status !== "captured" || payment.captured !== true) {
+    return { ok: false as const, status: 409, error: "Payment has not been captured yet. Please refresh your order status." };
+  }
+  await markRazorpayPaymentPaid(sql, suppliedOrderId, paymentId);
+  return { ok: true as const, orderId: localOrderId, paymentStatus: "paid" };
+}
+
+export async function handleRazorpayWebhook(rawBody: string, signature: string | null, eventId: string | null) {
+  requirePersistentDatabase();
+  const { webhookSecret } = razorpayCredentials();
+  if (!webhookSecret) throw new Error("razorpay_webhook_not_configured");
+  if (!signature || !eventId || eventId.length > 200) {
+    return { ok: false as const, status: 400, error: "Webhook signature or event ID is missing." };
+  }
+  const expected = createHmac("sha256", webhookSecret).update(rawBody).digest("hex");
+  if (!constantTimeHexEqual(expected, signature)) {
+    return { ok: false as const, status: 400, error: "Webhook signature verification failed." };
+  }
+  let payload: Record<string, unknown>;
+  try {
+    payload = JSON.parse(rawBody) as Record<string, unknown>;
+  } catch {
+    return { ok: false as const, status: 400, error: "Invalid webhook payload." };
+  }
+  const eventType = typeof payload.event === "string" ? payload.event : "";
+  const sql = await getSql();
+  const seen = await sql.query<{ event_id: string }>(
+    "insert into razorpay_webhook_events(event_id,event_type) values($1,$2) on conflict(event_id) do nothing returning event_id",
+    [eventId, eventType || "unknown"],
+  );
+  if (!seen[0]) return { ok: true as const, duplicate: true };
+
+  try {
+    const entityRoot = payload.payload && typeof payload.payload === "object"
+      ? payload.payload as Record<string, unknown>
+      : {};
+    const paymentRoot = entityRoot.payment && typeof entityRoot.payment === "object"
+      ? entityRoot.payment as Record<string, unknown>
+      : {};
+    const paymentEntity = paymentRoot.entity && typeof paymentRoot.entity === "object"
+      ? paymentRoot.entity as Record<string, unknown>
+      : {};
+    const orderRoot = entityRoot.order && typeof entityRoot.order === "object"
+      ? entityRoot.order as Record<string, unknown>
+      : {};
+    const orderEntity = orderRoot.entity && typeof orderRoot.entity === "object"
+      ? orderRoot.entity as Record<string, unknown>
+      : {};
+    if (eventType === "payment.captured" || eventType === "order.paid") {
+      const paymentId = String(paymentEntity.id ?? "");
+      const razorpayOrderId = String(paymentEntity.order_id ?? orderEntity.id ?? "");
+      const amount = Number(paymentEntity.amount ?? orderEntity.amount_paid ?? 0);
+      const currency = String(paymentEntity.currency ?? orderEntity.currency ?? "");
+      const captured = eventType === "order.paid" || paymentEntity.status === "captured" || paymentEntity.captured === true;
+      if (razorpayOrderId && captured) {
+        const rows = await sql.query<Row>(
+          "select id,total_paise from native_orders where razorpay_order_id=$1 and payment_method='razorpay' limit 1",
+          [razorpayOrderId],
+        );
+        if (rows[0]) {
+          if (amount !== Number(rows[0].total_paise) || currency !== "INR") {
+            throw new Error("razorpay_webhook_amount_mismatch");
+          }
+          if (paymentId) await markRazorpayPaymentPaid(sql, razorpayOrderId, paymentId);
+        }
+      }
+    } else if (eventType === "payment.failed") {
+      const paymentId = String(paymentEntity.id ?? "");
+      const razorpayOrderId = String(paymentEntity.order_id ?? "");
+      if (razorpayOrderId) {
+        await sql.query(
+          "update native_orders set payment_status='failed', updated_at=now() where razorpay_order_id=$1 and payment_method='razorpay' and payment_status <> 'paid'",
+          [razorpayOrderId],
+        );
+      }
+      void paymentId;
+    }
+    return { ok: true as const, received: true };
+  } catch (error) {
+    await sql.query("delete from razorpay_webhook_events where event_id=$1", [eventId]);
+    throw error;
+  }
 }
 
 export function tokenDigest(token: string): string {
@@ -282,6 +487,9 @@ export async function createNativeOrder(request: Request, body: unknown) {
   const address = safeAddress(value.address);
   const emptyBottlesToReturn = value.emptyBottlesToReturn !== false;
   const floorCount = Number.isInteger(value.floorCount) ? Number(value.floorCount) : 0;
+  const requestedMethod = typeof value.paymentMethod === "string" ? value.paymentMethod : "cash_on_delivery";
+  const paymentMethod = requestedMethod === "razorpay" ? "razorpay" : requestedMethod === "cash_on_delivery" ? "cash_on_delivery" : "";
+  if (!paymentMethod) return { ok: false as const, status: 400, error: "Unsupported payment method." };
 
   if (Number.isInteger(eggQuantity) && eggQuantity > 0 && eggQuantity < 10) {
     return { ok: false as const, status: 400, error: "A minimum of 10 eggs is required when ordering eggs." };
@@ -304,7 +512,6 @@ export async function createNativeOrder(request: Request, body: unknown) {
     return { ok: false as const, status: 409, error: "Curd is not available yet. Please refresh the product list." };
   }
 
-  // Prices come from the server-side catalogue, never from the customer request.
   const eggUnitPricePaise = catalog.egg.unitPricePaise;
   const waterCanUnitPricePaise = catalog.water.unitPricePaise;
   const milkUnitPricePaise = milkQuantity > 0 ? catalog.milk.unitPricePaise : 0;
@@ -321,26 +528,63 @@ export async function createNativeOrder(request: Request, body: unknown) {
 
   const orderId = `EG-${new Date().toISOString().slice(2, 10).replace(/-/g, "")}-${randomBytes(3).toString("hex").toUpperCase()}`;
   const deliveryOtp = String(randomInt(100000, 1000000));
+  let razorpayOrder: RazorpayOrder | null = null;
+  if (paymentMethod === "razorpay") {
+    try {
+      razorpayOrder = await razorpayRequest<RazorpayOrder>("orders", {
+        method: "POST",
+        body: JSON.stringify({
+          amount: totalPaise,
+          currency: "INR",
+          receipt: orderId,
+          notes: { local_order_id: orderId, customer_id: customer.id },
+        }),
+      });
+      if (!razorpayOrder.id || razorpayOrder.amount !== totalPaise || razorpayOrder.currency !== "INR") {
+        throw new Error("razorpay_order_response_invalid");
+      }
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      const status = message === "razorpay_not_configured" ? 503 : 502;
+      return {
+        ok: false as const,
+        status,
+        error: status === 503
+          ? "Online payments are not configured yet. Please choose cash on delivery."
+          : "Razorpay could not create this payment. Please try again or choose cash on delivery.",
+      };
+    }
+  }
+  const paymentStatus = paymentMethod === "razorpay" ? "created" : "pending";
   await sql.query(
     `insert into native_orders
       (id, customer_id, customer_phone, customer_name, quantity, unit_price_paise, total_paise,
        payment_method, status, partner_shop, partner_name, partner_phone, delivery_otp_encrypted,
        address_label, address_line, city, pincode, latitude, longitude, product_type,
        water_can_quantity, milk_quantity, curd_quantity, milk_unit_price_paise, curd_unit_price_paise,
-       bottle_deposit_paise, empty_bottles_to_return, floor_count, floor_delivery_charge_paise, payment_status)
-     values ($1,$2,$3,$4,$5,$6,$7,'cash_on_delivery','placed',$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,
-       'egg',$18,$19,$20,$21,$22,$23,$24,$25,$26,'pending')`,
+       bottle_deposit_paise, empty_bottles_to_return, floor_count, floor_delivery_charge_paise,
+       payment_status, razorpay_order_id)
+     values ($1,$2,$3,$4,$5,$6,$7,$8,'placed',$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,
+       'egg',$19,$20,$21,$22,$23,$24,$25,$26,$27,$28)`,
     [orderId, customer.id, customer.phone, customer.name, eggQuantity, eggUnitPricePaise, totalPaise,
-      "", "", "", encryptOtp(deliveryOtp), address.label, address.line, address.city, address.pincode,
+      paymentMethod, "", "", "", encryptOtp(deliveryOtp), address.label, address.line, address.city, address.pincode,
       address.latitude, address.longitude, waterCanQuantity, milkQuantity, curdQuantity,
       milkUnitPricePaise, curdUnitPricePaise, bottleDepositPaise, emptyBottlesToReturn,
-      floorCount, floorDeliveryChargePaise],
+      floorCount, floorDeliveryChargePaise, paymentStatus, razorpayOrder?.id ?? null],
   );
-  await sql.query(
-    "insert into native_order_events (id, order_id, from_status, to_status, note, actor) values ($1,$2,null,'placed','Order placed by customer','customer')",
-    [randomUUID(), orderId],
-  );
-  await dispatchOrderStatusSms(sql, orderId, customer.phone, "placed");
+  if (paymentMethod === "cash_on_delivery") {
+    await sql.query(
+      "insert into native_order_events (id, order_id, from_status, to_status, note, actor) values ($1,$2,null,'placed','Order placed by customer','customer')",
+      [randomUUID(), orderId],
+    );
+    await dispatchOrderStatusSms(sql, orderId, customer.phone, "placed");
+  } else {
+    await sql.query(
+      "insert into native_order_events (id, order_id, from_status, to_status, note, actor) values ($1,$2,null,'placed','Order created; awaiting Razorpay payment','customer')",
+      [randomUUID(), orderId],
+    );
+  }
+
   return {
     ok: true as const,
     order: {
@@ -362,16 +606,25 @@ export async function createNativeOrder(request: Request, body: unknown) {
       floorDeliveryChargePaise,
       totalPaise,
       status: "placed",
-      payment: "Cash on delivery",
-      paymentStatus: "pending",
+      payment: paymentMethod === "razorpay" ? "Razorpay" : "Cash on delivery",
+      paymentStatus,
       partnerName: "",
       partnerPhone: "",
-      deliveryOtp,
+      deliveryOtp: deliveryOtp,
       addressLabel: address.label,
       deliveryAddress: [address.line, address.city, address.pincode].join(", "),
     },
+    ...(razorpayOrder ? {
+      razorpay: {
+        keyId: razorpayCredentials().keyId,
+        orderId: razorpayOrder.id,
+        amount: razorpayOrder.amount,
+        currency: razorpayOrder.currency,
+      },
+    } : {}),
   };
 }
+
 export async function listNativeOrders(request: Request) {
   requirePersistentDatabase();
   const customer = await authenticateNativeRequest(request);
