@@ -155,6 +155,7 @@ type SuperOrder = {
   createdAt: number;
   vendorId: string | null;
   vendorName: string;
+  additionalItems: Array<{ productKey: string; productName: string; iconEmoji: string; packLabel: string; unitPricePaise: number; quantity: number; lineTotalPaise: number }>;
 };
 
 type Complaint = {
@@ -1458,6 +1459,7 @@ export function SuperAdminApp() {
                   {order.waterCanQuantity > 0 ? <span className="rounded-lg bg-slate-100 px-2 py-1">{order.waterCanQuantity} water cans</span> : null}
                   {order.milkQuantity > 0 ? <span className="rounded-lg bg-slate-100 px-2 py-1">{order.milkQuantity} milk</span> : null}
                   {order.curdQuantity > 0 ? <span className="rounded-lg bg-slate-100 px-2 py-1">{order.curdQuantity} curd</span> : null}
+                  {order.additionalItems.map((item) => <span key={item.productKey} className="rounded-lg bg-slate-100 px-2 py-1">{item.iconEmoji} {item.productName} × {item.quantity}</span>)}
                   <span className="rounded-lg bg-slate-100 px-2 py-1">{order.paymentStatus}</span>
                 </div>
                 <div className="mt-4 grid gap-2 sm:grid-cols-[1fr_auto]">
