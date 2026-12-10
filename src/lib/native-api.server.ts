@@ -565,7 +565,7 @@ export async function createNativeOrder(request: Request, body: unknown) {
        bottle_deposit_paise, empty_bottles_to_return, floor_count, floor_delivery_charge_paise,
        payment_status, razorpay_order_id)
      values ($1,$2,$3,$4,$5,$6,$7,$8,'placed',$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,
-       'egg',$19,$20,$21,$22,$23,$24,$25,$26,$27,$28)`,
+       'egg',$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29)`,
     [orderId, customer.id, customer.phone, customer.name, eggQuantity, eggUnitPricePaise, totalPaise,
       paymentMethod, "", "", "", encryptOtp(deliveryOtp), address.label, address.line, address.city, address.pincode,
       address.latitude, address.longitude, waterCanQuantity, milkQuantity, curdQuantity,
