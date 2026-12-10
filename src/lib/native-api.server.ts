@@ -206,7 +206,6 @@ export async function handleRazorpayWebhook(rawBody: string, signature: string |
         }
       }
     } else if (eventType === "payment.failed") {
-      const paymentId = String(paymentEntity.id ?? "");
       const razorpayOrderId = String(paymentEntity.order_id ?? "");
       if (razorpayOrderId) {
         await sql.query(
@@ -214,7 +213,20 @@ export async function handleRazorpayWebhook(rawBody: string, signature: string |
           [razorpayOrderId],
         );
       }
-      void paymentId;
+    } else if (eventType === "refund.processed" || eventType === "refund.failed") {
+      const refundRoot = entityRoot.refund && typeof entityRoot.refund === "object"
+        ? entityRoot.refund as Record<string, unknown>
+        : {};
+      const refundEntity = refundRoot.entity && typeof refundRoot.entity === "object"
+        ? refundRoot.entity as Record<string, unknown>
+        : {};
+      const paymentId = String(refundEntity.payment_id ?? "");
+      if (paymentId) {
+        await sql.query(
+          "update native_orders set payment_status=$2, updated_at=now() where razorpay_payment_id=$1 and payment_status='refund_pending'",
+          [paymentId, eventType === "refund.processed" ? "refunded" : "refund_failed"],
+        );
+      }
     }
     return { ok: true as const, received: true };
   } catch (error) {
@@ -868,8 +880,11 @@ export async function updateNativeOrderStatus(orderId: string, request: Request,
   const allowed = new Set(["accepted", "preparing", "out_for_delivery", "delivered", "cancelled"]);
   if (!allowed.has(status)) return { ok: false as const, status: 400, error: "Unsupported status." };
   const sql = await getSql();
-  const current = await sql.query<{ status: string; payment_status: string; customer_id: string; total_paise: number }>(
-    "select status, payment_status, customer_id, total_paise from native_orders where id = $1 limit 1",
+  const current = await sql.query<{
+    status: string; payment_status: string; customer_id: string; total_paise: number;
+    payment_method: string; razorpay_payment_id: string | null; razorpay_refund_id: string | null;
+  }>(
+    "select status, payment_status, customer_id, total_paise, payment_method, razorpay_payment_id, razorpay_refund_id from native_orders where id = $1 limit 1",
     [orderId],
   );
   if (!current[0]) return { ok: false as const, status: 404, error: "Order not found." };
@@ -880,12 +895,39 @@ export async function updateNativeOrderStatus(orderId: string, request: Request,
     return { ok: false as const, status: 409, error: "A delivered order cannot be cancelled or moved backwards." };
   }
   const note = typeof value.note === "string" ? value.note.trim().slice(0, 240) : "";
+
+  let razorpayRefundId = current[0].razorpay_refund_id;
+  if (status === "cancelled" && current[0].payment_status === "paid" && current[0].payment_method === "razorpay") {
+    if (!current[0].razorpay_payment_id) {
+      return { ok: false as const, status: 409, error: "The Razorpay payment reference is missing. Do not cancel this order manually; contact support." };
+    }
+    if (!razorpayRefundId) {
+      try {
+        const refund = await razorpayRequest<{ id: string }>(
+          `payments/${current[0].razorpay_payment_id}/refund`,
+          {
+            method: "POST",
+            headers: { "X-Refund-Idempotency": `refund-${orderId}` },
+            body: JSON.stringify({ amount: Number(current[0].total_paise), notes: { local_order_id: orderId } }),
+          },
+        );
+        razorpayRefundId = refund.id;
+        if (!razorpayRefundId) throw new Error("razorpay_refund_response_invalid");
+      } catch {
+        return { ok: false as const, status: 502, error: "Razorpay could not confirm the refund request. The order has not been cancelled; retry or check Razorpay Payments before trying again." };
+      }
+    }
+  }
+
   const updated = await sql.query<{ customer_phone: string }>(
     `update native_orders
-        set status = $2, updated_at = now(), status_changed_at = now()
+        set status = $2,
+            payment_status = case when $3::text is not null then 'refund_pending' else payment_status end,
+            razorpay_refund_id = coalesce($3, razorpay_refund_id),
+            updated_at = now(), status_changed_at = now()
       where id = $1 and status not in ('cancelled', 'delivered')
       returning customer_phone`,
-    [orderId, status],
+    [orderId, status, razorpayRefundId && current[0].payment_method === "razorpay" ? razorpayRefundId : null],
   );
   if (!updated[0]) return { ok: false as const, status: 409, error: "Order status changed elsewhere. Refresh and try again." };
   await sql.query(
@@ -894,7 +936,7 @@ export async function updateNativeOrderStatus(orderId: string, request: Request,
   );
 
   let refundApplied = false;
-  if (status === "cancelled" && current[0].payment_status === "paid") {
+  if (status === "cancelled" && current[0].payment_status === "paid" && current[0].payment_method === "cash_on_delivery") {
     const wallet = await sql.query<{ balance_paise: number }>(
       `insert into native_customer_wallets (customer_id, balance_paise, updated_at)
        values ($1,$2,now())
@@ -916,5 +958,8 @@ export async function updateNativeOrderStatus(orderId: string, request: Request,
   }
 
   const notification = await dispatchOrderStatusSms(sql, orderId, updated[0].customer_phone, status);
-  return { ok: true as const, orderId, status, refundApplied, notification };
+  return {
+    ok: true as const, orderId, status, refundApplied, notification,
+    ...(razorpayRefundId ? { razorpayRefundId, refundStatus: "refund_pending" } : {}),
+  };
 }
