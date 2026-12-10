@@ -6,18 +6,18 @@ plugins {
 
 android {
     namespace = "com.xconversionlab.spencersenterprices"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.xconversionlab.spencersenterprices"
         minSdk = 26
-        targetSdk = 35
-        versionCode = 12
-        versionName = "1.2.8"
+        targetSdk = 36
+        versionCode = 13
+        versionName = "1.2.9"
         val apiBaseUrl = (project.findProperty("API_BASE_URL") as String?)
             ?.takeIf { it.isNotBlank() }
             ?: System.getenv("API_BASE_URL")?.takeIf { it.isNotBlank() }
-            ?: "https://eggsclusive-preview.vercel.app"
+            ?: "https://spencersenterprises.in"
         buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
     }
 
