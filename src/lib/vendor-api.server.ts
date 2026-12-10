@@ -350,12 +350,12 @@ export async function getVendorStock(request: Request) {
   if (!auth) return { ok: false as const, status: 401, error: "Vendor session expired. Sign in again." };
   const sql = await getSql();
   const rows = await sql.query<Row>(
-    "select product_key,stock_units,low_stock_at,available,updated_at from native_vendor_inventory where vendor_id=$1 order by product_key",
+    "select i.product_key,i.stock_units,i.low_stock_at,(i.available and p.enabled) as available,i.updated_at,p.product_name,p.enabled as catalog_enabled from native_vendor_inventory i join native_product_catalog p on p.product_key=i.product_key where i.vendor_id=$1 order by p.sort_order,p.product_name",
     [auth.vendor.id],
   );
   return { ok: true as const, stock: rows.map((row) => ({
     productKey: String(row.product_key), stockUnits: Number(row.stock_units), lowStockAt: Number(row.low_stock_at),
-    available: Boolean(row.available), updatedAt: new Date(String(row.updated_at)).getTime(),
+    available: Boolean(row.available), productName: String(row.product_name || row.product_key), catalogEnabled: Boolean(row.catalog_enabled), updatedAt: new Date(String(row.updated_at)).getTime(),
   })) };
 }
 

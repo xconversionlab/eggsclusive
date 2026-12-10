@@ -81,6 +81,7 @@ private data class VendorOrder(
 )
 private data class VendorStock(
     val key: String, val units: Int, val lowAt: Int, val available: Boolean,
+    val name: String = key, val catalogEnabled: Boolean = false,
 )
 private class ApiException(val statusCode: Int, override val message: String) : Exception(message)
 
@@ -102,6 +103,7 @@ private fun parseOrder(j: JSONObject) = VendorOrder(
 )
 private fun parseStock(j: JSONObject) = VendorStock(
     j.optString("productKey"), j.optInt("stockUnits"), j.optInt("lowStockAt"), j.optBoolean("available"),
+    j.optString("productName", j.optString("productKey")), j.optBoolean("catalogEnabled"),
 )
 private fun money(paise: Int): String {
     val f = NumberFormat.getCurrencyInstance(Locale("en", "IN"))
@@ -516,13 +518,13 @@ private fun OrderCard(order: VendorOrder, busy: Boolean, onAction: (VendorOrder,
 
 @Composable
 private fun StockScreen(stock: List<VendorStock>, busy: Boolean, onSave: (VendorStock) -> Unit) {
-    val names = mapOf("egg" to "Eggs", "water" to "Water cans", "milk" to "Milk", "curd" to "Curd")
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(15.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text("Stock & availability", color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 24.sp)
         Text("Prices remain controlled by Spencer's platform. Update only your available quantities.", color = Muted, fontSize = 12.sp)
-        listOf("egg", "water", "milk", "curd").forEach { key ->
-            StockEditor(names[key] ?: key, stock.firstOrNull { it.key == key } ?: VendorStock(key, 0, 10, false), busy, onSave)
+        if (stock.isEmpty()) Text("No catalogue items yet.", color = Muted)
+        stock.forEach { item ->
+            androidx.compose.runtime.key(item.key) { StockEditor(item.name, item, busy, onSave) }
         }
     }
 }
@@ -544,11 +546,12 @@ private fun StockEditor(label: String, initial: VendorStock, busy: Boolean, onSa
             }
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Available for orders", color = Ink, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                Switch(available, { available = it })
+                Switch(available && initial.catalogEnabled, { available = it }, enabled = initial.catalogEnabled && !busy)
             }
+            if (!initial.catalogEnabled) Text("Disabled by Super Admin", color = Muted, fontSize = 12.sp)
             Button(onClick = {
                 onSave(initial.copy(units = (units.toIntOrNull() ?: 0).coerceIn(0, 100000),
-                    lowAt = (low.toIntOrNull() ?: 0).coerceIn(0, 100000), available = available))
+                    lowAt = (low.toIntOrNull() ?: 0).coerceIn(0, 100000), available = available && initial.catalogEnabled))
             }, enabled = !busy && units.isNotBlank() && low.isNotBlank(), modifier = Modifier.fillMaxWidth()) {
                 Text("Save stock")
             }

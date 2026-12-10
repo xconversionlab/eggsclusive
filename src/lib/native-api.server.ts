@@ -215,8 +215,8 @@ async function readNativeCatalog(sql: Awaited<ReturnType<typeof getSql>>) {
   };
   return {
     products,
-    egg: toLegacy("egg", { unitPricePaise: 700, packLabel: "per egg", enabled: true }),
-    water: toLegacy("water", { unitPricePaise: 3000, packLabel: "20-litre can", enabled: true }),
+    egg: toLegacy("egg", { unitPricePaise: 700, packLabel: "per egg", enabled: false }),
+    water: toLegacy("water", { unitPricePaise: 3000, packLabel: "20-litre can", enabled: false }),
     milk: toLegacy("milk", { unitPricePaise: 0, packLabel: "", enabled: false }),
     curd: toLegacy("curd", { unitPricePaise: 0, packLabel: "", enabled: false }),
   };
@@ -319,8 +319,8 @@ export async function createNativeOrder(request: Request, body: unknown) {
     };
   }
 
-  if (!Number.isInteger(eggQuantity) || eggQuantity < 10 || eggQuantity > 360) {
-    return { ok: false as const, status: 400, error: "Minimum order is 10 fresh eggs (up to 360 per order)." };
+  if (!Number.isInteger(eggQuantity) || eggQuantity < 0 || (eggQuantity > 0 && eggQuantity < 10) || eggQuantity > 360) {
+    return { ok: false as const, status: 400, error: "When ordering eggs, select at least 10 (up to 360 per order)." };
   }
   if (!Number.isInteger(waterCanQuantity) || waterCanQuantity < 0 || waterCanQuantity > 30 ||
       !Number.isInteger(milkQuantity) || milkQuantity < 0 || milkQuantity > 60 ||
@@ -404,6 +404,16 @@ export async function createNativeOrder(request: Request, body: unknown) {
     if (quantity > product.maxPerOrder) {
       return { ok: false as const, status: 400, error: `Maximum quantity for ${product.productName} is ${product.maxPerOrder} per order.` };
     }
+  }
+  if (eggQuantity + waterCanQuantity + milkQuantity + curdQuantity === 0 && additionalQuantities.size === 0) {
+    return { ok: false as const, status: 400, error: "Select at least one available product." };
+  }
+  for (const [key, quantity] of Object.entries({ egg: eggQuantity, water: waterCanQuantity, milk: milkQuantity, curd: curdQuantity })) {
+    const product = catalogByKey.get(key);
+    if (quantity > 0 && (!product?.enabled || quantity + (additionalQuantities.get(key) ?? 0) > product.maxPerOrder)) {
+      return { ok: false as const, status: 409, error: "A selected product is unavailable or exceeds its current order limit. Refresh the catalogue." };
+    }
+    if (quantity > 0 && additionalQuantities.has(key)) return { ok: false as const, status: 400, error: "Duplicate product selection." };
   }
   const additionalLines = [...additionalQuantities.entries()].map(([productKey, quantity]) => {
     const product = catalogByKey.get(productKey)!;

@@ -19,7 +19,6 @@ import {
   Plus,
   RefreshCw,
   ShieldCheck,
-  Soup,
   Trash2,
   UserRound,
   Wallet,
@@ -28,7 +27,7 @@ import {
 import { DeliveryMap, type MapCoords, type MapPlaceSuggestion } from "@/components/map/DeliveryMap";
 
 type Tab = "home" | "activity" | "wallet" | "profile";
-type ProductKey = "egg" | "water" | "milk" | "curd";
+type ProductKey = string;
 type AddressType = "Home" | "Work" | "Hostel / PG" | "Other";
 type OrderFilter = "all" | "active" | "completed";
 
@@ -50,7 +49,9 @@ type CatalogItem = {
   enabled: boolean;
 };
 
+type DynamicCatalogItem = CatalogItem & { productKey: string; productName: string; iconEmoji: string; maxPerOrder: number };
 type NativeCatalog = {
+  products?: DynamicCatalogItem[];
   egg: CatalogItem;
   water: CatalogItem;
   milk: CatalogItem;
@@ -250,8 +251,8 @@ export function SpencersCustomerApp() {
     onlinePaymentsEnabled: false,
   });
   const [catalog, setCatalog] = useState<NativeCatalog>({
-    egg: { unitPricePaise: 700, packLabel: "per egg", enabled: true },
-    water: { unitPricePaise: 3000, packLabel: "20-litre can", enabled: true },
+    egg: { unitPricePaise: 700, packLabel: "per egg", enabled: false },
+    water: { unitPricePaise: 3000, packLabel: "20-litre can", enabled: false },
     milk: { unitPricePaise: 0, packLabel: "", enabled: false },
     curd: { unitPricePaise: 0, packLabel: "", enabled: false },
   });
@@ -380,6 +381,23 @@ export function SpencersCustomerApp() {
     void refreshBootstrap();
   }, [refreshBootstrap]);
 
+  useEffect(() => {
+    let alive = true;
+    const refresh = async () => {
+      try {
+        const res = await fetchJson<{ ok: true; catalog: NativeCatalog }>("/api/native/catalog");
+        if (!alive) return;
+        setCatalog(res.catalog);
+        const enabled = new Set((res.catalog.products ?? []).filter(p => p.enabled).map(p => p.productKey));
+        setQuantities(prev => Object.fromEntries(Object.entries(prev).map(([key, qty]) => [key, enabled.has(key) ? qty : 0])));
+      } catch { if (alive) { setCatalog(prev => ({ ...prev, products: [], egg: { ...prev.egg, enabled: false }, water: { ...prev.water, enabled: false }, milk: { ...prev.milk, enabled: false }, curd: { ...prev.curd, enabled: false } })); setQuantities({ egg: 0, water: 0, milk: 0, curd: 0 }); } }
+    };
+    const interval = window.setInterval(() => void refresh(), 15000);
+    window.addEventListener("focus", refresh);
+    return () => { alive = false; window.clearInterval(interval); window.removeEventListener("focus", refresh); };
+  }, []);
+  const enabledProducts = (catalog.products ?? []).filter(p => p.enabled);
+
   // Verify live delivery eligibility whenever active coordinates or quantities change
   useEffect(() => {
     if (!activeCoords) {
@@ -391,7 +409,7 @@ export function SpencersCustomerApp() {
       setCheckingDelivery(true);
       try {
         const hasAnyQty =
-          quantities.egg > 0 || quantities.water > 0 || quantities.milk > 0 || quantities.curd > 0;
+          Object.values(quantities).some(qty => qty > 0);
         const result = await fetchJson<{ ok: true } & DeliveryCheck>("/api/native/delivery/check", {
           method: "POST",
           body: JSON.stringify({
@@ -650,14 +668,16 @@ export function SpencersCustomerApp() {
 
   const adjustQuantity = (key: ProductKey, delta: number) => {
     setQuantities((prev) => {
-      const current = prev[key];
+      const product = enabledProducts.find(p => p.productKey === key);
+      if (!product) return prev;
+      const current = prev[key] ?? 0;
       if (key === "egg") {
-        if (current === 0 && delta > 0) return { ...prev, egg: MIN_EGGS };
+        if (current === 0 && delta > 0) return product.maxPerOrder >= MIN_EGGS ? { ...prev, egg: MIN_EGGS } : prev;
         const next = current + delta;
         if (next > 0 && next < MIN_EGGS) return { ...prev, egg: delta < 0 ? 0 : MIN_EGGS };
-        return { ...prev, egg: Math.max(0, Math.min(360, next)) };
+        return { ...prev, egg: Math.max(0, Math.min(360, product.maxPerOrder, next)) };
       }
-      const max = key === "water" ? 30 : 60;
+      const max = Math.min(product.maxPerOrder, key === "water" ? 30 : key === "milk" || key === "curd" ? 60 : 500);
       return { ...prev, [key]: Math.max(0, Math.min(max, current + delta)) };
     });
   };
@@ -665,15 +685,10 @@ export function SpencersCustomerApp() {
   const bottleDepositPaise =
     quantities.water > 0 && !emptyBottlesToReturn ? quantities.water * BOTTLE_DEPOSIT_PAISE : 0;
 
-  const orderTotalPaise =
-    quantities.egg * catalog.egg.unitPricePaise +
-    quantities.water * catalog.water.unitPricePaise +
-    (catalog.milk.enabled ? quantities.milk * catalog.milk.unitPricePaise : 0) +
-    (catalog.curd.enabled ? quantities.curd * catalog.curd.unitPricePaise : 0) +
-    bottleDepositPaise;
-
+  const orderTotalPaise = enabledProducts.reduce((total, p) => total + (quantities[p.productKey] ?? 0) * p.unitPricePaise, 0) + bottleDepositPaise;
+  const hasSelectedProducts = enabledProducts.some(p => (quantities[p.productKey] ?? 0) > 0);
   const canPlaceOrder =
-    quantities.egg >= MIN_EGGS &&
+    hasSelectedProducts && (quantities.egg === 0 || quantities.egg >= MIN_EGGS) &&
     Boolean(activeAddress && activeAddress.latitude !== null && activeAddress.longitude !== null) &&
     Boolean(deliveryCheck?.deliverable) &&
     !placingOrder;
@@ -689,8 +704,8 @@ export function SpencersCustomerApp() {
       openAddressModal(activeAddress);
       return;
     }
-    if (quantities.egg < MIN_EGGS) {
-      setError(`Minimum order is ${MIN_EGGS} fresh eggs.`);
+    if (!hasSelectedProducts || (quantities.egg > 0 && quantities.egg < MIN_EGGS)) {
+      setError(`Select an available product. When ordering eggs, choose at least ${MIN_EGGS}.`);
       return;
     }
     if (!deliveryCheck?.deliverable) {
@@ -704,8 +719,9 @@ export function SpencersCustomerApp() {
         method: "POST",
         body: JSON.stringify({
           addressId: activeAddress.id,
-          eggQuantity: quantities.egg,
-          waterCanQuantity: quantities.water,
+          eggQuantity: catalog.egg.enabled ? quantities.egg : 0,
+          waterCanQuantity: catalog.water.enabled ? quantities.water : 0,
+          additionalItems: enabledProducts.filter(p => !["egg", "water", "milk", "curd"].includes(p.productKey) && (quantities[p.productKey] ?? 0) > 0).map(p => ({ productKey: p.productKey, quantity: quantities[p.productKey] })),
           milkQuantity: catalog.milk.enabled ? quantities.milk : 0,
           curdQuantity: catalog.curd.enabled ? quantities.curd : 0,
           emptyBottlesToReturn,
@@ -947,217 +963,33 @@ export function SpencersCustomerApp() {
 
             {/* Product Catalog */}
             <section className="grid gap-3">
-              {/* Fresh Eggs */}
-              <article className="rounded-3xl border border-customer-line bg-white p-4 shadow-sm">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-start gap-3">
-                    <div className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-amber-50 text-amber-700">
-                      <Egg size={24} />
+              {enabledProducts.length === 0 && <p className="rounded-2xl bg-white p-5 text-sm text-customer-muted">No products available at the moment. Please check again shortly.</p>}
+              {enabledProducts.map(p => {
+                const qty = quantities[p.productKey] ?? 0;
+                const max = Math.min(p.maxPerOrder, p.productKey === "egg" ? 360 : p.productKey === "water" ? 30 : p.productKey === "milk" || p.productKey === "curd" ? 60 : 500);
+                return <article key={p.productKey} className="rounded-3xl border border-customer-line bg-white p-4 shadow-sm">
+                  <div className="flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3">
+                      <span className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-customer text-2xl" aria-hidden="true">{p.iconEmoji}</span>
+                      <div><h2 className="font-extrabold text-customer-ink">{p.productName}</h2><p className="text-xs text-customer-muted">{p.packLabel}{p.productKey === "egg" ? " · Minimum 10 eggs" : ""}</p><p className="text-sm font-extrabold text-brand-dark">{money(p.unitPricePaise)}</p></div>
                     </div>
-                    <div>
-                      <h2 className="text-lg font-extrabold text-customer-ink">Fresh Eggs</h2>
-                      <p className="text-xs text-customer-muted">
-                        Hand-checked farm-fresh eggs · Minimum {MIN_EGGS} eggs per order
-                      </p>
-                      <p className="mt-1 text-sm font-extrabold text-brand-dark">
-                        {money(catalog.egg.unitPricePaise)} per egg
-                      </p>
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      aria-label="Decrease eggs"
-                      onClick={() => adjustQuantity("egg", -1)}
-                      disabled={quantities.egg === 0}
-                      className="grid h-10 w-10 place-items-center rounded-xl border border-customer-line bg-white text-customer-ink disabled:opacity-35"
-                    >
-                      <Minus size={16} />
-                    </button>
-                    <span className="min-w-8 text-center text-base font-extrabold tabular-nums">
-                      {quantities.egg}
-                    </span>
-                    <button
-                      type="button"
-                      aria-label="Increase eggs"
-                      onClick={() => adjustQuantity("egg", 1)}
-                      className="grid h-10 w-10 place-items-center rounded-xl bg-brand-dark text-white"
-                    >
-                      <Plus size={16} />
-                    </button>
-                  </div>
-                </div>
-                <div className="mt-3 flex flex-wrap gap-2">
-                  {[10, 12, 30, 60].map((pack) => (
-                    <button
-                      key={pack}
-                      type="button"
-                      onClick={() => setQuantities((p) => ({ ...p, egg: pack }))}
-                      className={`rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
-                        quantities.egg === pack
-                          ? "border-brand-dark bg-brand-dark text-white"
-                          : "border-customer-line bg-customer text-customer-ink hover:bg-brand-pale/60"
-                      }`}
-                    >
-                      {pack} eggs · {money(pack * catalog.egg.unitPricePaise)}
-                    </button>
-                  ))}
-                </div>
-              </article>
-
-              {/* Water Can */}
-              <article className="rounded-3xl border border-customer-line bg-white p-4 shadow-sm">
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-start gap-3">
-                    <div className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-sky-50 text-brand">
-                      <RefreshCw size={22} />
-                    </div>
-                    <div>
-                      <h2 className="text-lg font-extrabold text-customer-ink">Water Can (20L)</h2>
-                      <p className="text-xs text-customer-muted">Sealed 20-litre drinking water can</p>
-                      <p className="mt-1 text-sm font-extrabold text-brand-dark">
-                        {money(catalog.water.unitPricePaise)} per can · ₹150 deposit if no empty can
-                      </p>
+                    <div className="flex items-center gap-2">
+                      <button type="button" aria-label={`Decrease ${p.productName}`} disabled={qty === 0} onClick={() => adjustQuantity(p.productKey, -1)} className="grid h-11 w-11 place-items-center rounded-xl border border-customer-line disabled:opacity-35"><Minus size={16}/></button>
+                      <span className="min-w-6 text-center font-bold tabular-nums">{qty}</span>
+                      <button type="button" aria-label={`Increase ${p.productName}`} disabled={qty >= max || (p.productKey === "egg" && max < MIN_EGGS)} onClick={() => adjustQuantity(p.productKey, 1)} className="grid h-11 w-11 place-items-center rounded-xl bg-brand-dark text-white disabled:opacity-35"><Plus size={16}/></button>
                     </div>
                   </div>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      aria-label="Decrease water cans"
-                      onClick={() => adjustQuantity("water", -1)}
-                      disabled={quantities.water === 0}
-                      className="grid h-10 w-10 place-items-center rounded-xl border border-customer-line bg-white text-customer-ink disabled:opacity-35"
-                    >
-                      <Minus size={16} />
-                    </button>
-                    <span className="min-w-8 text-center text-base font-extrabold tabular-nums">
-                      {quantities.water}
-                    </span>
-                    <button
-                      type="button"
-                      aria-label="Increase water cans"
-                      onClick={() => adjustQuantity("water", 1)}
-                      className="grid h-10 w-10 place-items-center rounded-xl bg-brand-dark text-white"
-                    >
-                      <Plus size={16} />
-                    </button>
-                  </div>
-                </div>
-                {quantities.water > 0 ? (
-                  <label className="mt-3 flex items-center gap-2 rounded-xl border border-customer-line bg-customer px-3 py-2 text-xs font-semibold text-customer-ink">
-                    <input
-                      type="checkbox"
-                      checked={emptyBottlesToReturn}
-                      onChange={(e) => setEmptyBottlesToReturn(e.target.checked)}
-                    />
-                    I have {quantities.water} empty 20L can(s) to exchange (avoids ₹150/can deposit)
-                  </label>
-                ) : null}
-              </article>
-
-              {/* Milk & Curd driven strictly by live catalog */}
-              <div className="grid gap-3 sm:grid-cols-2">
-                {([
-                  { key: "milk" as const, title: "Milk", icon: Milk, color: "bg-indigo-50 text-indigo-700" },
-                  { key: "curd" as const, title: "Curd", icon: Soup, color: "bg-emerald-50 text-emerald-700" },
-                ]).map(({ key, title, icon: Icon, color }) => {
-                  const item = catalog[key];
-                  return (
-                    <article key={key} className="rounded-3xl border border-customer-line bg-white p-4 shadow-sm">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex items-start gap-3">
-                          <div className={`grid h-11 w-11 shrink-0 place-items-center rounded-2xl ${color}`}>
-                            <Icon size={20} />
-                          </div>
-                          <div>
-                            <h2 className="text-base font-extrabold text-customer-ink">{title}</h2>
-                            {item.enabled ? (
-                              <>
-                                <p className="text-xs text-customer-muted">{item.packLabel}</p>
-                                <p className="mt-1 text-sm font-extrabold text-brand-dark">
-                                  {money(item.unitPricePaise)}
-                                </p>
-                              </>
-                            ) : (
-                              <p className="mt-0.5 text-xs font-medium text-customer-muted">
-                                Coming soon in your area
-                              </p>
-                            )}
-                          </div>
-                        </div>
-                        {item.enabled ? (
-                          <div className="flex items-center gap-1.5">
-                            <button
-                              type="button"
-                              aria-label={`Decrease ${title}`}
-                              onClick={() => adjustQuantity(key, -1)}
-                              disabled={quantities[key] === 0}
-                              className="grid h-9 w-9 place-items-center rounded-xl border border-customer-line bg-white disabled:opacity-35"
-                            >
-                              <Minus size={14} />
-                            </button>
-                            <span className="min-w-6 text-center text-sm font-extrabold tabular-nums">
-                              {quantities[key]}
-                            </span>
-                            <button
-                              type="button"
-                              aria-label={`Increase ${title}`}
-                              onClick={() => adjustQuantity(key, 1)}
-                              className="grid h-9 w-9 place-items-center rounded-xl bg-brand-dark text-white"
-                            >
-                              <Plus size={14} />
-                            </button>
-                          </div>
-                        ) : null}
-                      </div>
-                    </article>
-                  );
-                })}
-              </div>
+                  {p.productKey === "water" && qty > 0 && <label className="mt-3 flex items-center gap-2 text-xs"><input type="checkbox" checked={emptyBottlesToReturn} onChange={e => setEmptyBottlesToReturn(e.target.checked)}/>I have {qty} empty cans to exchange (avoids ₹150/can deposit)</label>}
+                </article>;
+              })}
             </section>
 
             {/* Checkout Summary */}
             <section className="rounded-3xl border border-customer-line bg-white p-4 shadow-sm">
               <h2 className="text-base font-extrabold text-customer-ink">Order summary</h2>
               <div className="mt-3 space-y-2 text-sm">
-                <div className="flex justify-between text-customer-muted">
-                  <span>Eggs ({quantities.egg})</span>
-                  <span className="tabular-nums font-semibold text-customer-ink">
-                    {money(quantities.egg * catalog.egg.unitPricePaise)}
-                  </span>
-                </div>
-                {quantities.water > 0 ? (
-                  <div className="flex justify-between text-customer-muted">
-                    <span>Water cans ({quantities.water})</span>
-                    <span className="tabular-nums font-semibold text-customer-ink">
-                      {money(quantities.water * catalog.water.unitPricePaise)}
-                    </span>
-                  </div>
-                ) : null}
-                {bottleDepositPaise > 0 ? (
-                  <div className="flex justify-between text-customer-muted">
-                    <span>Refundable bottle deposit</span>
-                    <span className="tabular-nums font-semibold text-customer-ink">
-                      {money(bottleDepositPaise)}
-                    </span>
-                  </div>
-                ) : null}
-                {catalog.milk.enabled && quantities.milk > 0 ? (
-                  <div className="flex justify-between text-customer-muted">
-                    <span>Milk ({quantities.milk})</span>
-                    <span className="tabular-nums font-semibold text-customer-ink">
-                      {money(quantities.milk * catalog.milk.unitPricePaise)}
-                    </span>
-                  </div>
-                ) : null}
-                {catalog.curd.enabled && quantities.curd > 0 ? (
-                  <div className="flex justify-between text-customer-muted">
-                    <span>Curd ({quantities.curd})</span>
-                    <span className="tabular-nums font-semibold text-customer-ink">
-                      {money(quantities.curd * catalog.curd.unitPricePaise)}
-                    </span>
-                  </div>
-                ) : null}
+                {enabledProducts.filter(p => (quantities[p.productKey] ?? 0) > 0).map(p => <div key={p.productKey} className="flex justify-between text-customer-muted"><span>{p.productName} ({quantities[p.productKey]})</span><span className="tabular-nums font-semibold text-customer-ink">{money(quantities[p.productKey] * p.unitPricePaise)}</span></div>)}
+                {bottleDepositPaise > 0 && <div className="flex justify-between text-customer-muted"><span>Refundable bottle deposit</span><span>{money(bottleDepositPaise)}</span></div>}
                 <div className="flex justify-between border-t border-customer-line pt-2 text-base font-extrabold">
                   <span>Total (Cash on Delivery)</span>
                   <span className="tabular-nums text-brand-dark">{money(orderTotalPaise)}</span>

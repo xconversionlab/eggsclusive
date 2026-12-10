@@ -212,7 +212,7 @@ private fun SpencersApp() {
     // Preserve the old 1.2.x SavedStateRegistry slot while removing the old mutually-exclusive selector.
     @Suppress("UNUSED_VARIABLE")
     var legacySavedProductSelection by rememberSaveable { mutableStateOf("egg") }
-    var eggQuantity by rememberSaveable { mutableIntStateOf(10) }
+    var eggQuantity by rememberSaveable { mutableIntStateOf(0) }
     var waterQuantity by rememberSaveable { mutableIntStateOf(1) }
     var serverCatalog by remember { mutableStateOf(emptyList<CatalogProduct>()) }
     var additionalQuantities by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
@@ -282,7 +282,7 @@ private fun SpencersApp() {
         val eggProduct = serverCatalog.firstOrNull { it.productKey == "egg" }
         val waterProduct = serverCatalog.firstOrNull { it.productKey == "water" }
         val selectedAdditional = serverCatalog.filter { it.productKey !in setOf("egg", "water") && (additionalQuantities[it.productKey] ?: 0) > 0 }
-        if (selectedAdditional.any { !it.enabled || it.unitPricePaise <= 0 }) {
+        if ((eggQuantity > 0 && eggProduct?.enabled != true) || (waterCanIncluded && waterProduct?.enabled != true) || selectedAdditional.any { !it.enabled || it.unitPricePaise <= 0 }) {
             scope.launch { snackbar.showSnackbar("A selected product is no longer available. Refresh and try again.") }
             return
         }
@@ -448,10 +448,17 @@ private fun SpencersApp() {
                             )
                         }
                     }.orEmpty()
+                    val enabled = serverCatalog.filter { it.enabled }.associateBy { it.productKey }
+                    if (!enabled.containsKey("egg")) eggQuantity = 0
+                    if (!enabled.containsKey("water")) { waterCanIncluded = false; noEmptyBottles = false }
+                    additionalQuantities = additionalQuantities.filterKeys { enabled.containsKey(it) }
                 } catch (_: Exception) {
-                    // Keep the latest server-confirmed pricing during a temporary outage.
+                    serverCatalog = emptyList()
+                    eggQuantity = 0
+                    waterCanIncluded = false
+                    additionalQuantities = emptyMap()
                 }
-                delay(60000)
+                delay(15000)
             }
         }
     }
@@ -674,7 +681,7 @@ private fun SpencersApp() {
                         noEmptyBottles = false
                     },
                     eggQuantity = eggQuantity,
-                    onEggQuantityChange = { eggQuantity = it.coerceIn(10, 360) },
+                    onEggQuantityChange = { eggQuantity = if (it < 10) 0 else it.coerceAtMost(360) },
                     waterQuantity = waterQuantity,
                     onWaterQuantityChange = { waterQuantity = it.coerceIn(1, 30) },
                     catalogProducts = serverCatalog,
@@ -923,7 +930,8 @@ private fun OrderScreen(
         }
 
         Text("Products Available", color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
-        Card(
+        if (catalogProducts.none { it.enabled }) Text("No products currently available. Please check again shortly.", color = Muted)
+        if (eggProduct?.enabled == true) Card(
             colors = CardDefaults.cardColors(containerColor = PaleBlue),
             shape = RoundedCornerShape(22.dp),
             elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
@@ -965,9 +973,9 @@ private fun OrderScreen(
                         EggQuantityAction(
                             icon = Icons.Filled.Remove,
                             description = "Decrease egg quantity",
-                            enabled = eggQuantity > 10,
+                            enabled = eggQuantity > 0,
                             isIncrease = false,
-                        ) { onEggQuantityChange(eggQuantity - 1) }
+                        ) { onEggQuantityChange(if (eggQuantity <= 10) 0 else eggQuantity - 1) }
                         AnimatedContent(
                             targetState = eggQuantity,
                             transitionSpec = {
@@ -986,15 +994,15 @@ private fun OrderScreen(
                         EggQuantityAction(
                             icon = Icons.Filled.Add,
                             description = "Increase egg quantity",
-                            enabled = eggQuantity < 360,
+                            enabled = eggQuantity < minOf(360, eggProduct?.maxPerOrder ?: 0) && (eggQuantity > 0 || (eggProduct?.maxPerOrder ?: 0) >= 10),
                             isIncrease = true,
-                        ) { onEggQuantityChange(eggQuantity + 1) }
+                        ) { onEggQuantityChange(if (eggQuantity == 0) 10 else eggQuantity + 1) }
                     }
                 }
             }
         }
 
-        Card(
+        if (waterProduct?.enabled == true) Card(
             colors = CardDefaults.cardColors(containerColor = if (waterCanIncluded) PaleBlue else Color.White),
             shape = RoundedCornerShape(21.dp),
             elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
@@ -1032,7 +1040,7 @@ private fun OrderScreen(
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(13.dp)) {
                         RoundAction(Icons.Filled.Remove, "Decrease water can quantity", waterQuantity > 1) { onWaterQuantityChange(waterQuantity - 1) }
                         Text("$waterQuantity cans", color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
-                        RoundAction(Icons.Filled.Add, "Increase water can quantity", waterQuantity < 30) { onWaterQuantityChange(waterQuantity + 1) }
+                        RoundAction(Icons.Filled.Add, "Increase water can quantity", waterQuantity < minOf(30, waterProduct?.maxPerOrder ?: 0)) { onWaterQuantityChange(waterQuantity + 1) }
                     }
                 }
                 Row(
@@ -1123,7 +1131,7 @@ private fun OrderScreen(
         }
         Button(
             onClick = onPlaceOrder,
-            enabled = profile.isReady && hasSelectedProducts && eggQuantity >= 10 && eggProduct?.enabled != false,
+            enabled = profile.isReady && hasSelectedProducts && (eggQuantity == 0 || (eggQuantity >= 10 && eggProduct?.enabled == true)) && (!waterCanIncluded || waterProduct?.enabled == true),
             modifier = Modifier.fillMaxWidth().height(55.dp),
             shape = RoundedCornerShape(17.dp),
             colors = ButtonDefaults.buttonColors(containerColor = Navy),

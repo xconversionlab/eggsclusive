@@ -681,7 +681,7 @@ export function SuperAdminApp() {
           { stockUnits: String(item.stockUnits), lowStockAt: String(item.lowStockAt), available: item.available },
         ])));
       },
-      "Customer catalogue saved. New products are now available for vendor stock setup.",
+      "Customer catalogue saved. Customer ordering reflects availability; existing orders and stock are retained.",
     );
   }
 
@@ -1709,7 +1709,7 @@ export function SuperAdminApp() {
             <div className="flex flex-wrap items-end justify-between gap-3">
               <div>
                 <h2 className="text-2xl font-extrabold">Customer catalogue</h2>
-                <p className="mt-1 text-sm text-slate-500">Add products, choose their icon, set the unit and price, then control availability.</p>
+                <p className="mt-1 text-sm text-slate-500">Control every product, including eggs and water cans. Disabled products are removed from customer ordering; existing orders and vendor stock are retained.</p>
               </div>
               <ActionButton type="button" tone="blue" onClick={addCatalogProduct}>
                 <Package size={15} /> Add product
