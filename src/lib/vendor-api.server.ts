@@ -121,7 +121,7 @@ export async function listVendorOrders(request: Request) {
     "select id,customer_name,customer_phone,quantity,unit_price_paise,water_can_quantity,milk_quantity,curd_quantity," +
     "milk_unit_price_paise,curd_unit_price_paise,bottle_deposit_paise,empty_bottles_to_return,total_paise," +
     "payment_method,payment_status,status,address_label,address_line,city,pincode,created_at,status_changed_at " +
-    "from native_orders where vendor_id=$1 order by created_at desc limit 250",
+    "from native_orders where vendor_id=$1 and (payment_method <> 'razorpay' or payment_status='paid') order by created_at desc limit 250",
     [auth.vendor.id],
   );
   return {
@@ -337,8 +337,11 @@ export async function assignSuperAdminOrder(request: Request, orderId: string, b
   const sql = await getSql();
   const vendors = await sql.query<Row>("select id,name,phone from native_vendors where id=$1 and status='approved' limit 1", [vendorId]);
   if (!vendors[0]) return { ok: false as const, status: 404, error: "Approved vendor not found." };
-  const current = await sql.query<Row>("select status,vendor_id from native_orders where id=$1 limit 1", [orderId]);
+  const current = await sql.query<Row>("select status,vendor_id,payment_method,payment_status from native_orders where id=$1 limit 1", [orderId]);
   if (!current[0]) return { ok: false as const, status: 404, error: "Order not found." };
+  if (String(current[0].payment_method) === "razorpay" && String(current[0].payment_status) !== "paid") {
+    return { ok: false as const, status: 409, error: "Online payment has not been confirmed. This order cannot be assigned yet." };
+  }
   if (["cancelled", "delivered"].includes(String(current[0].status))) return { ok: false as const, status: 409, error: "Completed or cancelled orders cannot be reassigned." };
   const updated = await sql.query<Row>(
     "update native_orders set vendor_id=$2,partner_shop=$3,partner_name=$3,partner_phone=$4,updated_at=now() " +
