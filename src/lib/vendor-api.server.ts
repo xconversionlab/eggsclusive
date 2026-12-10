@@ -373,8 +373,11 @@ export async function updateVendorStock(request: Request, body: unknown) {
     return { ok: false as const, status: 400, error: "Enter valid stock and availability values." };
   }
   const sql = await getSql();
-  const product = await sql.query<Row>("select product_key from native_product_catalog where product_key=$1 limit 1", [key]);
+  const product = await sql.query<Row>("select product_key,enabled from native_product_catalog where product_key=$1 limit 1", [key]);
   if (!product[0]) return { ok: false as const, status: 404, error: "Product does not exist in the customer catalogue." };
+  if (value.available === true && product[0].enabled !== true) {
+    return { ok: false as const, status: 409, error: "This product is disabled by Super Admin. Enable it in the catalogue first." };
+  }
   await sql.query(
     "insert into native_vendor_inventory(vendor_id,product_key,stock_units,low_stock_at,available,updated_at) " +
     "values($1,$2,$3,$4,$5,now()) on conflict(vendor_id,product_key) do update set " +
