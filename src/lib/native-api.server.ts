@@ -183,26 +183,42 @@ export async function dispatchOrderStatusSms(
   }
 }
 
-export type NativeCatalogItem = { unitPricePaise: number; packLabel: string; enabled: boolean };
+export type NativeCatalogItem = {
+  productKey: string;
+  productName: string;
+  iconEmoji: string;
+  unitPricePaise: number;
+  packLabel: string;
+  enabled: boolean;
+  sortOrder: number;
+  maxPerOrder: number;
+};
 
 async function readNativeCatalog(sql: Awaited<ReturnType<typeof getSql>>) {
   const rows = await sql.query<Row>(
-    "select product_key, unit_price_paise, pack_label, enabled from native_product_catalog where product_key in ('milk','curd')",
+    "select product_key, product_name, icon_emoji, unit_price_paise, pack_label, enabled, sort_order, max_per_order from native_product_catalog order by sort_order asc, product_name asc",
   );
-  const byKey = new Map(rows.map((row) => [String(row.product_key), row]));
-  const item = (key: "milk" | "curd"): NativeCatalogItem => {
+  const products: NativeCatalogItem[] = rows.map((row) => ({
+    productKey: String(row.product_key),
+    productName: String(row.product_name || row.product_key),
+    iconEmoji: String(row.icon_emoji || "📦"),
+    unitPricePaise: Number(row.unit_price_paise ?? 0),
+    packLabel: String(row.pack_label ?? ""),
+    enabled: Boolean(row.enabled) && Number(row.unit_price_paise ?? 0) > 0,
+    sortOrder: Number(row.sort_order ?? 100),
+    maxPerOrder: Number(row.max_per_order ?? 60),
+  }));
+  const byKey = new Map(products.map((product) => [product.productKey, product]));
+  const toLegacy = (key: string, fallback: { unitPricePaise: number; packLabel: string; enabled: boolean }) => {
     const row = byKey.get(key);
-    return {
-      unitPricePaise: Number(row?.unit_price_paise ?? 0),
-      packLabel: String(row?.pack_label ?? ""),
-      enabled: Boolean(row?.enabled) && Number(row?.unit_price_paise ?? 0) > 0,
-    };
+    return row ? { unitPricePaise: row.unitPricePaise, packLabel: row.packLabel, enabled: row.enabled } : fallback;
   };
   return {
-    egg: { unitPricePaise: 700, packLabel: "per egg", enabled: true },
-    water: { unitPricePaise: 3000, packLabel: "20-litre can", enabled: true },
-    milk: item("milk"),
-    curd: item("curd"),
+    products,
+    egg: toLegacy("egg", { unitPricePaise: 700, packLabel: "per egg", enabled: true }),
+    water: toLegacy("water", { unitPricePaise: 3000, packLabel: "20-litre can", enabled: true }),
+    milk: toLegacy("milk", { unitPricePaise: 0, packLabel: "", enabled: false }),
+    curd: toLegacy("curd", { unitPricePaise: 0, packLabel: "", enabled: false }),
   };
 }
 
@@ -223,38 +239,52 @@ export async function getOperationsNativeCatalog(request: Request) {
 
 export async function updateOperationsNativeCatalog(request: Request, body: unknown) {
   requirePersistentDatabase();
-  if (!isOperationsRequest(request)) {
-    return { ok: false as const, status: 401, error: "Operations authorization failed." };
-  }
-  if (!body || typeof body !== "object" || Array.isArray(body)) {
-    return { ok: false as const, status: 400, error: "Invalid product pricing." };
-  }
+  if (!isOperationsRequest(request)) return { ok: false as const, status: 401, error: "Operations authorization failed." };
+  if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false as const, status: 400, error: "Invalid product catalogue." };
   const value = body as Record<string, unknown>;
+  const products = Array.isArray(value.products) ? value.products : null;
+  if (!products || products.length < 1 || products.length > 100) {
+    return { ok: false as const, status: 400, error: "Provide between 1 and 100 catalogue products." };
+  }
   const sql = await getSql();
-  for (const key of ["milk", "curd"] as const) {
-    const item = value[key];
-    if (!item || typeof item !== "object" || Array.isArray(item)) {
-      return { ok: false as const, status: 400, error: `Missing ${key} pricing details.` };
+  const seen = new Set<string>();
+  for (const item of products) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return { ok: false as const, status: 400, error: "Invalid product entry." };
+    const row = item as Record<string, unknown>;
+    const key = typeof row.productKey === "string" ? row.productKey.trim().toLowerCase() : "";
+    const productName = typeof row.productName === "string" ? row.productName.trim().slice(0, 60) : "";
+    const iconEmoji = typeof row.iconEmoji === "string" ? row.iconEmoji.trim().slice(0, 12) : "📦";
+    const unitPricePaise = Number(row.unitPricePaise);
+    const packLabel = typeof row.packLabel === "string" ? row.packLabel.trim().slice(0, 60) : "";
+    const enabled = row.enabled === true;
+    const sortOrder = Number.isInteger(row.sortOrder) ? Number(row.sortOrder) : 100;
+    const maxPerOrder = Number.isInteger(row.maxPerOrder) ? Number(row.maxPerOrder) : 60;
+    if (!/^[a-z][a-z0-9_]{1,39}$/.test(key) || seen.has(key)) {
+      return { ok: false as const, status: 400, error: "Product IDs must be unique lowercase letters, numbers and underscores." };
     }
-    const fields = item as Record<string, unknown>;
-    const unitPricePaise = Number(fields.unitPricePaise);
-    const packLabel = typeof fields.packLabel === "string" ? fields.packLabel.trim().slice(0, 60) : "";
-    const enabled = fields.enabled === true;
-    if (!Number.isInteger(unitPricePaise) || unitPricePaise < 0 || unitPricePaise > 100000000) {
-      return { ok: false as const, status: 400, error: `Enter a valid ${key} price.` };
+    seen.add(key);
+    if (!productName || !iconEmoji || !Number.isInteger(unitPricePaise) || unitPricePaise < 0 || unitPricePaise > 100000000 ||
+        sortOrder < 0 || sortOrder > 10000 || maxPerOrder < 1 || maxPerOrder > 500) {
+      return { ok: false as const, status: 400, error: `Enter valid details for ${key}.` };
     }
     if (enabled && (unitPricePaise < 1 || !packLabel)) {
-      return { ok: false as const, status: 400, error: `Set a price and pack size before enabling ${key}.` };
+      return { ok: false as const, status: 400, error: `Set a positive price and pack size before enabling ${productName}.` };
     }
     await sql.query(
-      `insert into native_product_catalog (product_key, unit_price_paise, pack_label, enabled, updated_at)
-       values ($1,$2,$3,$4,now())
+      `insert into native_product_catalog
+        (product_key, product_name, icon_emoji, unit_price_paise, pack_label, enabled, sort_order, max_per_order, updated_at)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,now())
        on conflict (product_key) do update set
-         unit_price_paise = excluded.unit_price_paise,
-         pack_label = excluded.pack_label,
-         enabled = excluded.enabled,
-         updated_at = now()`,
-      [key, unitPricePaise, packLabel, enabled],
+         product_name=excluded.product_name, icon_emoji=excluded.icon_emoji,
+         unit_price_paise=excluded.unit_price_paise, pack_label=excluded.pack_label,
+         enabled=excluded.enabled, sort_order=excluded.sort_order,
+         max_per_order=excluded.max_per_order, updated_at=now()`,
+      [key, productName, iconEmoji, unitPricePaise, packLabel, enabled, sortOrder, maxPerOrder],
+    );
+    await sql.query(
+      `insert into native_vendor_inventory(vendor_id,product_key,stock_units,low_stock_at,available)
+       select id,$1,0,10,false from native_vendors on conflict(vendor_id,product_key) do nothing`,
+      [key],
     );
   }
   return { ok: true as const, catalog: await readNativeCatalog(sql) };
