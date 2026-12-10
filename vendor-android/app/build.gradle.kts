@@ -15,7 +15,7 @@ android {
         val apiBaseUrl = (project.findProperty("API_BASE_URL") as String?)
             ?.takeIf { it.isNotBlank() }
             ?: System.getenv("API_BASE_URL")?.takeIf { it.isNotBlank() }
-            ?: "https://eggsclusive-preview.vercel.app"
+            ?: "https://spencersenterprises.in"
         buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
     }
     signingConfigs {
