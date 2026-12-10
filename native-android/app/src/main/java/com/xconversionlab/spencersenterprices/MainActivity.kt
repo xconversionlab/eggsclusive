@@ -103,9 +103,23 @@ private data class SavedAddress(
 }
 
 private data class CatalogProduct(
-    val unitPricePaise: Int = 0,
-    val packLabel: String = "",
-    val enabled: Boolean = false,
+    val productKey: String,
+    val productName: String,
+    val iconEmoji: String,
+    val unitPricePaise: Int,
+    val packLabel: String,
+    val enabled: Boolean,
+    val maxPerOrder: Int,
+)
+
+private data class AdditionalOrderLine(
+    val productKey: String,
+    val productName: String,
+    val iconEmoji: String,
+    val packLabel: String,
+    val unitPricePaise: Int,
+    val quantity: Int,
+    val lineTotalPaise: Int,
 )
 
 private data class CustomerProfile(
@@ -158,6 +172,7 @@ private data class CustomerOrder(
     val productType: String = "egg",
     val bottleDepositPaise: Int = 0,
     val floorCount: Int = 0,
+    val additionalItems: List<AdditionalOrderLine> = emptyList(),
 )
 
 private data class WalletTransaction(
@@ -199,10 +214,8 @@ private fun SpencersApp() {
     var legacySavedProductSelection by rememberSaveable { mutableStateOf("egg") }
     var eggQuantity by rememberSaveable { mutableIntStateOf(10) }
     var waterQuantity by rememberSaveable { mutableIntStateOf(1) }
-    var milkQuantity by rememberSaveable { mutableIntStateOf(0) }
-    var curdQuantity by rememberSaveable { mutableIntStateOf(0) }
-    var milkCatalog by remember { mutableStateOf(CatalogProduct()) }
-    var curdCatalog by remember { mutableStateOf(CatalogProduct()) }
+    var serverCatalog by remember { mutableStateOf(emptyList<CatalogProduct>()) }
+    var additionalQuantities by remember { mutableStateOf<Map<String, Int>>(emptyMap()) }
     var noEmptyBottles by rememberSaveable { mutableStateOf(false) }
     var showMap by remember { mutableStateOf(false) }
     var showSplash by rememberSaveable { mutableStateOf(true) }
@@ -266,16 +279,18 @@ private fun SpencersApp() {
             scope.launch { snackbar.showSnackbar("Complete your verified mobile profile and delivery address first.") }
             return
         }
-        if ((milkQuantity > 0 && !milkCatalog.enabled) || (curdQuantity > 0 && !curdCatalog.enabled)) {
+        val eggProduct = serverCatalog.firstOrNull { it.productKey == "egg" }
+        val waterProduct = serverCatalog.firstOrNull { it.productKey == "water" }
+        val selectedAdditional = serverCatalog.filter { it.productKey !in setOf("egg", "water") && (additionalQuantities[it.productKey] ?: 0) > 0 }
+        if (selectedAdditional.any { !it.enabled || it.unitPricePaise <= 0 }) {
             scope.launch { snackbar.showSnackbar("A selected product is no longer available. Refresh and try again.") }
             return
         }
-        val eggTotal = eggQuantity * PRICE_PER_EGG_PAISE
-        val waterTotal = if (waterCanIncluded) waterQuantity * 3000 else 0
-        val milkTotal = milkQuantity * milkCatalog.unitPricePaise
-        val curdTotal = curdQuantity * curdCatalog.unitPricePaise
+        val eggTotal = eggQuantity * (eggProduct?.unitPricePaise ?: PRICE_PER_EGG_PAISE)
+        val waterTotal = if (waterCanIncluded) waterQuantity * (waterProduct?.unitPricePaise ?: 3000) else 0
+        val additionalTotal = selectedAdditional.sumOf { product -> (additionalQuantities[product.productKey] ?: 0) * product.unitPricePaise }
         val bottleDeposit = if (waterCanIncluded && noEmptyBottles) waterQuantity * 15000 else 0
-        val estimatedTotal = eggTotal + waterTotal + milkTotal + curdTotal + bottleDeposit
+        val estimatedTotal = eggTotal + waterTotal + additionalTotal + bottleDeposit
 
         placingOrder = true
         scope.launch {
@@ -293,8 +308,15 @@ private fun SpencersApp() {
                 val requestBody = JSONObject()
                     .put("eggQuantity", eggQuantity)
                     .put("waterCanQuantity", if (waterCanIncluded) waterQuantity else 0)
-                    .put("milkQuantity", milkQuantity)
-                    .put("curdQuantity", curdQuantity)
+                    .put("milkQuantity", 0)
+                    .put("curdQuantity", 0)
+                    .put("additionalItems", JSONArray().apply {
+                        selectedAdditional.forEach { product ->
+                            put(JSONObject()
+                                .put("productKey", product.productKey)
+                                .put("quantity", additionalQuantities[product.productKey] ?: 0))
+                        }
+                    })
                     .put("emptyBottlesToReturn", if (waterCanIncluded) !noEmptyBottles else true)
                     .put("floorCount", 0)
                     .put("address", addressJson)
@@ -327,6 +349,20 @@ private fun SpencersApp() {
                     curdUnitPricePaise = remote.optInt("curdUnitPricePaise", curdCatalog.unitPricePaise),
                     bottleDepositPaise = remote.optInt("bottleDepositPaise", bottleDeposit),
                     floorCount = remote.optInt("floorCount", 0),
+                    additionalItems = remote.optJSONArray("additionalItems")?.let { array ->
+                        (0 until array.length()).map { index ->
+                            val item = array.getJSONObject(index)
+                            AdditionalOrderLine(
+                                productKey = item.optString("productKey"),
+                                productName = item.optString("productName"),
+                                iconEmoji = item.optString("iconEmoji", "📦"),
+                                packLabel = item.optString("packLabel"),
+                                unitPricePaise = item.optInt("unitPricePaise"),
+                                quantity = item.optInt("quantity"),
+                                lineTotalPaise = item.optInt("lineTotalPaise"),
+                            )
+                        }
+                    }.orEmpty(),
                 )
                 orders = listOf(placed) + orders.filterNot { it.id == orderId }
                 saveOrders(prefs, orders)
@@ -397,18 +433,21 @@ private fun SpencersApp() {
                         nativeApiRequest("/api/native/catalog", "GET")
                     }
                     val catalog = result.optJSONObject("catalog")
-                    val milk = catalog?.optJSONObject("milk")
-                    val curd = catalog?.optJSONObject("curd")
-                    milkCatalog = CatalogProduct(
-                        milk?.optInt("unitPricePaise") ?: 0,
-                        milk?.optString("packLabel").orEmpty(),
-                        milk?.optBoolean("enabled") == true,
-                    )
-                    curdCatalog = CatalogProduct(
-                        curd?.optInt("unitPricePaise") ?: 0,
-                        curd?.optString("packLabel").orEmpty(),
-                        curd?.optBoolean("enabled") == true,
-                    )
+                    val items = catalog?.optJSONArray("products")
+                    serverCatalog = items?.let { array ->
+                        (0 until array.length()).map { index ->
+                            val item = array.getJSONObject(index)
+                            CatalogProduct(
+                                productKey = item.optString("productKey"),
+                                productName = item.optString("productName"),
+                                iconEmoji = item.optString("iconEmoji", "📦"),
+                                unitPricePaise = item.optInt("unitPricePaise"),
+                                packLabel = item.optString("packLabel"),
+                                enabled = item.optBoolean("enabled"),
+                                maxPerOrder = item.optInt("maxPerOrder", 60),
+                            )
+                        }
+                    }.orEmpty()
                 } catch (_: Exception) {
                     // Keep the latest server-confirmed pricing during a temporary outage.
                 }
@@ -624,12 +663,13 @@ private fun SpencersApp() {
                     onEggQuantityChange = { eggQuantity = it.coerceIn(0, 360) },
                     waterQuantity = waterQuantity,
                     onWaterQuantityChange = { waterQuantity = it.coerceIn(1, 30) },
-                    milkQuantity = milkQuantity,
-                    onMilkQuantityChange = { milkQuantity = it.coerceIn(0, 60) },
-                    milkCatalog = milkCatalog,
-                    curdQuantity = curdQuantity,
-                    onCurdQuantityChange = { curdQuantity = it.coerceIn(0, 60) },
-                    curdCatalog = curdCatalog,
+                    catalogProducts = serverCatalog,
+                    additionalQuantities = additionalQuantities,
+                    onAdditionalQuantityChange = { key, quantity ->
+                        additionalQuantities = additionalQuantities.toMutableMap().apply {
+                            if (quantity <= 0) remove(key) else put(key, quantity)
+                        }
+                    },
                     noEmptyBottles = noEmptyBottles,
                     onNoEmptyBottlesChange = { noEmptyBottles = it },
                     onPlaceOrder = ::placeOrder,
@@ -762,12 +802,9 @@ private fun OrderScreen(
     onEggQuantityChange: (Int) -> Unit,
     waterQuantity: Int,
     onWaterQuantityChange: (Int) -> Unit,
-    milkQuantity: Int,
-    onMilkQuantityChange: (Int) -> Unit,
-    milkCatalog: CatalogProduct,
-    curdQuantity: Int,
-    onCurdQuantityChange: (Int) -> Unit,
-    curdCatalog: CatalogProduct,
+    catalogProducts: List<CatalogProduct>,
+    additionalQuantities: Map<String, Int>,
+    onAdditionalQuantityChange: (String, Int) -> Unit,
     noEmptyBottles: Boolean,
     onNoEmptyBottlesChange: (Boolean) -> Unit,
     onPlaceOrder: () -> Unit,
@@ -775,14 +812,18 @@ private fun OrderScreen(
     onOpenMap: () -> Unit,
     onPartnerEnquiry: (String, String) -> Unit,
 ) {
-    val eggTotal = eggQuantity * PRICE_PER_EGG_PAISE
-    val waterTotal = waterQuantity * 3000
-    val milkTotal = milkQuantity * milkCatalog.unitPricePaise
-    val curdTotal = curdQuantity * curdCatalog.unitPricePaise
+    val eggProduct = catalogProducts.firstOrNull { it.productKey == "egg" }
+    val waterProduct = catalogProducts.firstOrNull { it.productKey == "water" }
+    val eggPrice = eggProduct?.unitPricePaise ?: PRICE_PER_EGG_PAISE
+    val waterPrice = waterProduct?.unitPricePaise ?: 3000
+    val extraProducts = catalogProducts.filter { it.productKey !in setOf("egg", "water") && it.enabled }
+    val extraTotal = extraProducts.sumOf { product -> (additionalQuantities[product.productKey] ?: 0) * product.unitPricePaise }
+    val waterTotal = waterQuantity * waterPrice
+    val eggTotal = eggQuantity * eggPrice
     val bottleDeposit = if (waterCanIncluded && noEmptyBottles) waterQuantity * 15000 else 0
     val floorCharge = 0
-    val total = eggTotal + milkTotal + curdTotal + (if (waterCanIncluded) waterTotal + bottleDeposit + floorCharge else 0)
-    val hasSelectedProducts = eggQuantity > 0 || (waterCanIncluded && waterQuantity > 0) || milkQuantity > 0 || curdQuantity > 0
+    val total = eggTotal + extraTotal + (if (waterCanIncluded) waterTotal + bottleDeposit + floorCharge else 0)
+    val hasSelectedProducts = eggQuantity > 0 || (waterCanIncluded && waterQuantity > 0) || extraProducts.any { (additionalQuantities[it.productKey] ?: 0) > 0 }
     var partnerDialog by rememberSaveable { mutableStateOf(false) }
     var partnerContactName by rememberSaveable { mutableStateOf("") }
     var partnerContactPhone by rememberSaveable { mutableStateOf("") }
@@ -901,8 +942,8 @@ private fun OrderScreen(
                         Text("20L Water Can", color = Navy, fontWeight = FontWeight.Bold, fontSize = 9.sp)
                     }
                     Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text("Water Can · Optional", color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
-                        Text("₹30 per can", color = Blue, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                        Text(waterProduct?.productName ?: "20L Water Can", color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
+                        Text("${waterProduct?.let { money(it.unitPricePaise) } ?: "₹30"} per can", color = Blue, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                     }
                     Column(horizontalAlignment = Alignment.End) {
                         if (waterCanIncluded) {
@@ -910,7 +951,7 @@ private fun OrderScreen(
                             Text("Added · Tap to remove", color = Muted, fontSize = 9.sp)
                         } else {
                             Text("Add +", color = Blue, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
-                            Text("Optional", color = Muted, fontSize = 9.sp)
+                            Text("Tap to add", color = Muted, fontSize = 9.sp)
                         }
                     }
                 }
@@ -931,7 +972,7 @@ private fun OrderScreen(
                     Checkbox(checked = noEmptyBottles, onCheckedChange = onNoEmptyBottlesChange)
                     Text("I don't have empty bottles to return", color = Ink, fontSize = 11.sp, lineHeight = 15.sp)
                 }
-                PriceRow("Water price", "₹30 × $waterQuantity can(s)", money(waterTotal))
+                PriceRow("Water price", "${money(waterPrice)} × $waterQuantity can(s)", money(waterTotal))
                 PriceRow("Bottle price", "₹150 × ${if (noEmptyBottles) waterQuantity else 0} bottle(s)", money(bottleDeposit))
                 PriceRow("Floor delivery charge", "₹0 × 0 floors × $waterQuantity can(s)", money(floorCharge))
                 Text("Bottle deposit is added only when you cannot return empty bottles.", color = Muted, fontSize = 10.sp, lineHeight = 14.sp)
@@ -939,8 +980,13 @@ private fun OrderScreen(
             }
         }
 
-        ConfiguredProductCard("Milk", "🥛", milkCatalog.packLabel, milkCatalog.unitPricePaise, milkCatalog.enabled, milkQuantity, onMilkQuantityChange)
-        ConfiguredProductCard("Curd", "🥣", curdCatalog.packLabel, curdCatalog.unitPricePaise, curdCatalog.enabled, curdQuantity, onCurdQuantityChange)
+        extraProducts.forEach { product ->
+            DynamicProductCard(
+                product = product,
+                quantity = additionalQuantities[product.productKey] ?: 0,
+                onQuantityChange = { quantity -> onAdditionalQuantityChange(product.productKey, quantity.coerceIn(0, product.maxPerOrder)) },
+            )
+        }
 
 
 
@@ -987,9 +1033,11 @@ private fun OrderScreen(
             Column(Modifier.padding(17.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("ORDER SUMMARY", color = Color(0xFF8DCFFF), fontWeight = FontWeight.ExtraBold, fontSize = 10.sp, letterSpacing = 1.4.sp)
                 if (waterCanIncluded) ProductSummaryRow("Water Can × $waterQuantity", waterTotal)
-                if (milkQuantity > 0) ProductSummaryRow("Milk · ${milkCatalog.packLabel} × $milkQuantity", milkTotal)
-                if (curdQuantity > 0) ProductSummaryRow("Curd · ${curdCatalog.packLabel} × $curdQuantity", curdTotal)
-                if (eggQuantity > 0) ProductSummaryRow("Fresh Egg × $eggQuantity", eggTotal)
+                extraProducts.filter { (additionalQuantities[it.productKey] ?: 0) > 0 }.forEach { product ->
+                    val quantity = additionalQuantities[product.productKey] ?: 0
+                    ProductSummaryRow("${product.productName} × $quantity", quantity * product.unitPricePaise)
+                }
+                if (eggQuantity > 0) ProductSummaryRow("${eggProduct?.productName ?: "Fresh Eggs"} × $eggQuantity", eggTotal)
                 if (waterCanIncluded && bottleDeposit > 0) ProductSummaryRow("Bottle deposit", bottleDeposit)
                 if (waterCanIncluded) ProductSummaryRow("Floor delivery charge", floorCharge)
                 Row(verticalAlignment = Alignment.CenterVertically) {
