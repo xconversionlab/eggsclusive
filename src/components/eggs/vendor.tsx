@@ -232,12 +232,11 @@ function VendorPortal({ initialTab }: { initialTab: VendorTab }) {
         }));
       }
       const nextDraft: Record<string, { stockUnits: string; lowStockAt: string; available: boolean }> = {};
-      for (const key of ["egg", "water", "milk", "curd"] as const) {
-        const row = s.find((r) => r.productKey === key);
-        nextDraft[key] = {
-          stockUnits: String(row?.stockUnits ?? 0),
-          lowStockAt: String(row?.lowStockAt ?? 10),
-          available: Boolean(row?.available ?? false),
+      for (const row of s) {
+        nextDraft[row.productKey] = {
+          stockUnits: String(row.stockUnits ?? 0),
+          lowStockAt: String(row.lowStockAt ?? 10),
+          available: Boolean(row.available),
         };
       }
       setStockDraft(nextDraft);
