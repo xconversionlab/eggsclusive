@@ -560,6 +560,20 @@ private fun SpencersApp() {
                             bottleDepositPaise = item.optInt("bottleDepositPaise", 0),
                             floorCount = item.optInt("floorCount", 0),
                             refundApplied = item.optBoolean("refundApplied", false),
+                            additionalItems = item.optJSONArray("additionalItems")?.let { array ->
+                                (0 until array.length()).map { lineIndex ->
+                                    val line = array.getJSONObject(lineIndex)
+                                    AdditionalOrderLine(
+                                        productKey = line.optString("productKey"),
+                                        productName = line.optString("productName"),
+                                        iconEmoji = line.optString("iconEmoji", "📦"),
+                                        packLabel = line.optString("packLabel"),
+                                        unitPricePaise = line.optInt("unitPricePaise"),
+                                        quantity = line.optInt("quantity"),
+                                        lineTotalPaise = line.optInt("lineTotalPaise"),
+                                    )
+                                }
+                            }.orEmpty(),
                         )
                     }
                     orders = synced
