@@ -4,6 +4,8 @@ import {
   createNativeComplaint,
   createNativeOrder,
   getNativeCatalog,
+  handleRazorpayWebhook,
+  verifyRazorpayPayment,
   getOperationsNativeCatalog,
   updateOperationsNativeCatalog,
   getNativeWallet,
@@ -71,6 +73,21 @@ export const Route = createFileRoute("/api/native/$")({
       },
       POST: async ({ request }) => {
         const pathname = new URL(request.url).pathname;
+        if (pathname === "/api/native/razorpay/webhook") {
+          try {
+            const rawBody = await request.text();
+            const result = await handleRazorpayWebhook(
+              rawBody,
+              request.headers.get("x-razorpay-signature"),
+              request.headers.get("x-razorpay-event-id"),
+            );
+            return result.ok ? apiJson(result) : apiJson({ ok: false, error: result.error }, result.status);
+          } catch (error) {
+            const message = error instanceof Error ? error.message : "webhook_failed";
+            const status = message.includes("not_configured") ? 503 : 500;
+            return apiJson({ ok: false, error: status === 503 ? "Razorpay webhook is not configured." : "Webhook processing failed." }, status);
+          }
+        }
         let body: unknown;
         try {
           body = await request.json();
@@ -107,6 +124,10 @@ export const Route = createFileRoute("/api/native/$")({
           }
           if (pathname === "/api/native/ops/catalog") {
             const result = await updateOperationsNativeCatalog(request, body);
+            return result.ok ? apiJson(result) : apiJson({ ok: false, error: result.error }, result.status);
+          }
+          if (pathname === "/api/native/payments/verify") {
+            const result = await verifyRazorpayPayment(request, body);
             return result.ok ? apiJson(result) : apiJson({ ok: false, error: result.error }, result.status);
           }
           if (pathname === "/api/native/orders") {
