@@ -53,6 +53,7 @@ test("repository migrations directory contains ordered Spencer's SQL migrations"
       "0010_native_minimum_egg_quantity.sql",
       "0011_native_razorpay_webhooks.sql",
       "0012_map_delivery_zones.sql",
+      "0013_dynamic_product_catalog.sql",
     ],
   );
 });
