@@ -1173,6 +1173,7 @@ export async function listSuperAdminOrders(request: Request) {
       waterCanQuantity: Number(row.water_can_quantity ?? 0), milkQuantity: Number(row.milk_quantity ?? 0),
       curdQuantity: Number(row.curd_quantity ?? 0), milkUnitPricePaise: Number(row.milk_unit_price_paise ?? 0),
       curdUnitPricePaise: Number(row.curd_unit_price_paise ?? 0), bottleDepositPaise: Number(row.bottle_deposit_paise ?? 0),
+      additionalItems: Array.isArray(row.additional_items) ? row.additional_items : (typeof row.additional_items === "string" ? JSON.parse(row.additional_items) : []),
       totalPaise: Number(row.total_paise ?? 0), paymentMethod: String(row.payment_method ?? ""),
       paymentStatus: String(row.payment_status ?? "pending"), status: String(row.status ?? ""),
       partnerShop: String(row.partner_shop ?? ""), partnerName: String(row.partner_name ?? ""),
