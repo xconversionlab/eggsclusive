@@ -442,6 +442,7 @@ export async function createNativeOrder(request: Request, body: unknown) {
       water: waterCanQuantity,
       milk: milkQuantity,
       curd: curdQuantity,
+      ...Object.fromEntries(additionalQuantities),
     },
     requireInventory: true,
   });
@@ -469,6 +470,7 @@ export async function createNativeOrder(request: Request, body: unknown) {
       `update native_vendor_inventory
           set stock_units = stock_units - $3, updated_at = now()
         where vendor_id = $1 and product_key = $2 and available = true and stock_units >= $3
+          and exists (select 1 from native_product_catalog p where p.product_key=$2 and p.enabled=true)
         returning stock_units`,
       [assigned.id, line.productKey, line.qty],
     );
@@ -491,7 +493,7 @@ export async function createNativeOrder(request: Request, body: unknown) {
   }
 
   // Prices come from the server-side catalogue, never from the customer request.
-  const eggUnitPricePaise = catalog.egg.unitPricePaise;
+  const eggUnitPricePaise = eggQuantity > 0 ? catalog.egg.unitPricePaise : Math.max(1, catalog.egg.unitPricePaise);
   const waterCanUnitPricePaise = catalog.water.unitPricePaise;
   const milkUnitPricePaise = milkQuantity > 0 ? catalog.milk.unitPricePaise : 0;
   const curdUnitPricePaise = curdQuantity > 0 ? catalog.curd.unitPricePaise : 0;

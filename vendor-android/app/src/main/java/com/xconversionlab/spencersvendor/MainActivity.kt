@@ -27,6 +27,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -78,6 +79,7 @@ private data class VendorOrder(
     val id: String, val customerName: String, val phone: String, val eggs: Int, val water: Int,
     val milk: Int, val curd: Int, val totalPaise: Int, val paymentMethod: String,
     val paymentStatus: String, val status: String, val address: String, val createdAt: Long,
+    val additionalProducts: List<String> = emptyList(),
 )
 private data class VendorStock(
     val key: String, val units: Int, val lowAt: Int, val available: Boolean,
@@ -100,6 +102,7 @@ private fun parseOrder(j: JSONObject) = VendorOrder(
     listOf(j.optString("addressLabel"), j.optString("addressLine"), j.optString("city"), j.optString("pincode"))
         .filter { it.isNotBlank() }.joinToString(", "),
     j.optLong("createdAt"),
+    j.optJSONArray("additionalItems")?.let { items -> (0 until items.length()).mapNotNull { index -> items.optJSONObject(index)?.let { item -> "${item.optString("productName", item.optString("productKey"))} × ${item.optInt("quantity")}" } } }.orEmpty(),
 )
 private fun parseStock(j: JSONObject) = VendorStock(
     j.optString("productKey"), j.optInt("stockUnits"), j.optInt("lowStockAt"), j.optBoolean("available"),
@@ -222,7 +225,17 @@ private fun VendorApp() {
             } finally { loading = false }
         }
     }
-    LaunchedEffect(token) { if (token.isNotBlank()) refresh() }
+    LaunchedEffect(token) {
+        if (token.isNotBlank()) {
+            refresh()
+            while (true) {
+                delay(15000)
+                if (!saving) {
+                    try { stock = loadDashboard(token).third } catch (_: Exception) { /* Keep the last stock view; server rejects disabled products. */ }
+                }
+            }
+        }
+    }
 
     fun logout() {
         scope.launch {
@@ -491,6 +504,7 @@ private fun OrderCard(order: VendorOrder, busy: Boolean, onAction: (VendorOrder,
             if (order.water > 0) products += "Water cans × " + order.water
             if (order.milk > 0) products += "Milk × " + order.milk
             if (order.curd > 0) products += "Curd × " + order.curd
+            products.addAll(order.additionalProducts)
             Text(products.joinToString("  ·  ").ifBlank { "Items unavailable" }, color = Ink, fontSize = 13.sp)
             Text(order.address, color = Muted, fontSize = 12.sp, lineHeight = 17.sp)
             Text("Customer: " + order.phone, color = Muted, fontSize = 12.sp)

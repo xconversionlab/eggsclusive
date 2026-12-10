@@ -157,12 +157,7 @@ export const Route = createFileRoute("/api/native/$")({
               ? (value.quantities as Record<string, unknown>)
               : undefined;
             const quantities = quantitiesObj
-              ? {
-                  egg: Number(quantitiesObj.egg ?? 0),
-                  water: Number(quantitiesObj.water ?? 0),
-                  milk: Number(quantitiesObj.milk ?? 0),
-                  curd: Number(quantitiesObj.curd ?? 0),
-                }
+              ? Object.fromEntries(Object.entries(quantitiesObj).filter(([key, qty]) => /^[a-z][a-z0-9_]{1,39}$/.test(key) && Number.isInteger(qty) && Number(qty) >= 0 && Number(qty) <= 500).map(([key, qty]) => [key, Number(qty)]))
               : undefined;
             const sql = await getSql();
             const result = await evaluateDeliveryEligibility(sql, {

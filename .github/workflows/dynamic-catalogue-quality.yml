@@ -6,6 +6,7 @@ on:
   push:
     branches:
       - feature/dynamic-catalogue-customer-app
+      - main
 
 permissions:
   contents: read
@@ -62,6 +63,11 @@ jobs:
           echo "/opt/gradle/gradle-8.9/bin" >> "$GITHUB_PATH"
       - name: Build customer debug APK
         working-directory: native-android
+        env:
+          API_BASE_URL: https://spencersenterprises.in
+        run: gradle --no-daemon --stacktrace assembleDebug
+      - name: Build vendor debug APK
+        working-directory: vendor-android
         env:
           API_BASE_URL: https://spencersenterprises.in
         run: gradle --no-daemon --stacktrace assembleDebug

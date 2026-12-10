@@ -683,7 +683,7 @@ export function SpencersCustomerApp() {
   };
 
   const bottleDepositPaise =
-    quantities.water > 0 && !emptyBottlesToReturn ? quantities.water * BOTTLE_DEPOSIT_PAISE : 0;
+    catalog.water.enabled && quantities.water > 0 && !emptyBottlesToReturn ? quantities.water * BOTTLE_DEPOSIT_PAISE : 0;
 
   const orderTotalPaise = enabledProducts.reduce((total, p) => total + (quantities[p.productKey] ?? 0) * p.unitPricePaise, 0) + bottleDepositPaise;
   const hasSelectedProducts = enabledProducts.some(p => (quantities[p.productKey] ?? 0) > 0);
@@ -1046,8 +1046,8 @@ export function SpencersCustomerApp() {
                   >
                     {placingOrder
                       ? "Placing order..."
-                      : quantities.egg < MIN_EGGS
-                        ? `Add at least ${MIN_EGGS} eggs to checkout`
+                      : !hasSelectedProducts
+                        ? "Select a product to checkout"
                         : !deliveryCheck?.deliverable
                           ? deliveryCheck?.message || "Outside active delivery coverage"
                           : `Place COD order · ${money(orderTotalPaise)}`}

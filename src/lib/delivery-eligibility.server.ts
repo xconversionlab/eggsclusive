@@ -6,6 +6,7 @@ export type Coordinates = {
 };
 
 export type RequestedQuantities = {
+  [productKey: string]: number;
   egg: number;
   water: number;
   milk: number;
@@ -173,15 +174,8 @@ export async function evaluateDeliveryEligibility(
 
   const now = params.now ?? new Date();
   const requireInventory = params.requireInventory !== false;
-  const requested: RequestedQuantities = {
-    egg: Math.max(0, Number(params.quantities?.egg ?? 0)),
-    water: Math.max(0, Number(params.quantities?.water ?? 0)),
-    milk: Math.max(0, Number(params.quantities?.milk ?? 0)),
-    curd: Math.max(0, Number(params.quantities?.curd ?? 0)),
-  };
-  const hasProductRequirements =
-    requireInventory &&
-    (requested.egg > 0 || requested.water > 0 || requested.milk > 0 || requested.curd > 0);
+  const requested = Object.fromEntries(Object.entries(params.quantities ?? {}).filter(([key, qty]) => /^[a-z][a-z0-9_]{1,39}$/.test(key) && typeof qty === "number" && Number.isInteger(qty) && qty > 0));
+  const hasProductRequirements = requireInventory && Object.keys(requested).length > 0;
 
   const [zoneRows, inventoryRows] = await Promise.all([
     sql.query<RawZoneRow>(
@@ -210,8 +204,8 @@ export async function evaluateDeliveryEligibility(
         order by coalesce(v.priority, 100) asc, v.created_at asc, z.created_at asc`,
     ),
     sql.query<RawInventoryRow>(
-      `select vendor_id, product_key, stock_units, available
-         from native_vendor_inventory`,
+      `select i.vendor_id, i.product_key, i.stock_units, (i.available and p.enabled) as available
+         from native_vendor_inventory i join native_product_catalog p on p.product_key=i.product_key`,
     ),
   ]);
 
@@ -272,8 +266,7 @@ export async function evaluateDeliveryEligibility(
     const vendorInv = inventoryMap.get(String(row.vendor_id));
     const stockIssues: string[] = [];
     if (hasProductRequirements) {
-      for (const product of ["egg", "water", "milk", "curd"] as const) {
-        const needed = requested[product];
+      for (const [product, needed] of Object.entries(requested)) {
         if (needed <= 0) continue;
         const item = vendorInv?.get(product);
         if (!item || !item.available) {
