@@ -1812,6 +1812,19 @@ export function SpencersCustomerApp() {
                     </div>
                   </div>
 
+                  <p className="mt-2 text-xs font-semibold text-customer-muted">
+                    Payment: {order.paymentStatus === "paid"
+                      ? "Paid"
+                      : order.paymentStatus === "refund_pending"
+                        ? "Refund processing"
+                        : order.paymentStatus === "refunded"
+                          ? "Refunded"
+                          : order.paymentStatus === "failed"
+                            ? "Payment failed"
+                            : order.paymentStatus === "created"
+                              ? "Awaiting payment"
+                              : "Cash on delivery"}
+                  </p>
                   <p className="mt-3 text-sm font-medium text-customer-ink">
                     {order.lines
                       .map((line) => `${line.name} × ${line.quantity}`)
