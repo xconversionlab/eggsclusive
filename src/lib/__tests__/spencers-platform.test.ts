@@ -158,13 +158,26 @@ test("database migrations apply cleanly and enforce minimum 10-egg, vendor, and 
   assert.ok(names.includes("0011_native_razorpay_webhooks.sql"));
   assert.ok(names.includes("0012_map_delivery_zones.sql"));
 
-  const catalog = await sql<{ product_key: string; enabled: boolean }>`
-    select product_key, enabled from native_product_catalog order by product_key
+  const catalog = await sql<{
+    product_key: string; product_name: string; icon_emoji: string;
+    unit_price_paise: number; enabled: boolean; sort_order: number; max_per_order: number;
+  }>`
+    select product_key, product_name, icon_emoji, unit_price_paise, enabled, sort_order, max_per_order
+      from native_product_catalog order by product_key
   `;
   assert.deepEqual(
-    catalog.map((c) => c.product_key),
-    ["curd", "milk"],
+    catalog.map((item) => item.product_key),
+    ["curd", "egg", "milk", "water"],
   );
+  const egg = catalog.find((item) => item.product_key === "egg");
+  const water = catalog.find((item) => item.product_key === "water");
+  assert.equal(egg?.product_name, "Fresh Eggs");
+  assert.equal(egg?.icon_emoji, "🥚");
+  assert.equal(egg?.unit_price_paise, 700);
+  assert.equal(water?.product_name, "20L Water Can");
+  assert.equal(water?.icon_emoji, "💧");
+  assert.equal(water?.unit_price_paise, 3000);
+  assert.ok(catalog.every((item) => item.sort_order >= 0 && item.max_per_order >= 1));
 });
 
 test("customer phone normalization and fail-closed persistence guard work as expected", async () => {
