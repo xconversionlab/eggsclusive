@@ -240,6 +240,7 @@ export async function listVendorOrders(request: Request) {
         waterCanQuantity: Number(row.water_can_quantity ?? 0),
         milkQuantity: Number(row.milk_quantity ?? 0),
         curdQuantity: Number(row.curd_quantity ?? 0),
+        additionalItems: Array.isArray(row.additional_items) ? row.additional_items : (typeof row.additional_items === "string" ? JSON.parse(row.additional_items) : []),
         milkUnitPricePaise: Number(row.milk_unit_price_paise ?? 0),
         curdUnitPricePaise: Number(row.curd_unit_price_paise ?? 0),
         bottleDepositPaise: Number(row.bottle_deposit_paise ?? 0),
@@ -1155,7 +1156,7 @@ export async function listSuperAdminOrders(request: Request) {
   const sql = await getSql();
   const rows = await sql.query<Row>(
     "select o.id,o.customer_name,o.customer_phone,o.quantity,o.unit_price_paise,o.water_can_quantity," +
-    "o.milk_quantity,o.curd_quantity,o.milk_unit_price_paise,o.curd_unit_price_paise,o.bottle_deposit_paise," +
+    "o.milk_quantity,o.curd_quantity,o.milk_unit_price_paise,o.curd_unit_price_paise,o.bottle_deposit_paise,o.additional_items," +
     "o.total_paise,o.payment_method,o.payment_status,o.status,o.partner_shop,o.partner_name,o.partner_phone," +
     "o.address_label,o.address_line,o.city,o.pincode,o.latitude,o.longitude,o.created_at,o.status_changed_at,o.vendor_id," +
     "v.name as assigned_vendor_name " +
