@@ -1717,8 +1717,8 @@ export function SuperAdminApp() {
             </div>
             <Panel>
               <form onSubmit={saveCatalog} className="space-y-4">
-                {catalogDraft.map((item) => (
-                  <div key={item.productKey} className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
+                {catalogDraft.map((item, productIndex) => (
+                  <div key={item.updatedAt ? item.productKey : `new-product-${productIndex}`} className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
                     <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                       <div className="flex items-center gap-3">
                         <span className="grid size-11 place-items-center rounded-xl bg-white text-2xl shadow-sm">{item.iconEmoji}</span>
