@@ -660,7 +660,7 @@ private fun SpencersApp() {
                         noEmptyBottles = false
                     },
                     eggQuantity = eggQuantity,
-                    onEggQuantityChange = { eggQuantity = it.coerceIn(0, 360) },
+                    onEggQuantityChange = { eggQuantity = it.coerceIn(10, 360) },
                     waterQuantity = waterQuantity,
                     onWaterQuantityChange = { waterQuantity = it.coerceIn(1, 30) },
                     catalogProducts = serverCatalog,
@@ -951,7 +951,7 @@ private fun OrderScreen(
                         EggQuantityAction(
                             icon = Icons.Filled.Remove,
                             description = "Decrease egg quantity",
-                            enabled = eggQuantity > 0,
+                            enabled = eggQuantity > 10,
                             isIncrease = false,
                         ) { onEggQuantityChange(eggQuantity - 1) }
                         AnimatedContent(
@@ -1109,7 +1109,7 @@ private fun OrderScreen(
         }
         Button(
             onClick = onPlaceOrder,
-            enabled = profile.isReady && hasSelectedProducts,
+            enabled = profile.isReady && hasSelectedProducts && eggQuantity >= 10 && eggProduct?.enabled != false,
             modifier = Modifier.fillMaxWidth().height(55.dp),
             shape = RoundedCornerShape(17.dp),
             colors = ButtonDefaults.buttonColors(containerColor = Navy),
