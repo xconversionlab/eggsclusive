@@ -399,6 +399,12 @@ export async function createNativeOrder(request: Request, body: unknown) {
     }
     if (quantity > 0) additionalQuantities.set(key, (additionalQuantities.get(key) ?? 0) + quantity);
   }
+  for (const [productKey, quantity] of additionalQuantities) {
+    const product = catalogByKey.get(productKey)!;
+    if (quantity > product.maxPerOrder) {
+      return { ok: false as const, status: 400, error: `Maximum quantity for ${product.productName} is ${product.maxPerOrder} per order.` };
+    }
+  }
   const additionalLines = [...additionalQuantities.entries()].map(([productKey, quantity]) => {
     const product = catalogByKey.get(productKey)!;
     return {
