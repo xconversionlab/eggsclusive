@@ -302,6 +302,7 @@ export async function createNativeOrder(request: Request, body: unknown) {
   const waterCanQuantity = Number(value.waterCanQuantity ?? (value.productType === "water_can" ? value.quantity : 0));
   const milkQuantity = Number(value.milkQuantity ?? 0);
   const curdQuantity = Number(value.curdQuantity ?? 0);
+  const rawAdditionalItems = Array.isArray(value.additionalItems) ? value.additionalItems : [];
   const addressId = typeof value.addressId === "string" && value.addressId.trim() ? value.addressId.trim().slice(0, 80) : null;
   const explicitAddress = safeAddress(value.address);
   const emptyBottlesToReturn = value.emptyBottlesToReturn !== false;
@@ -324,6 +325,7 @@ export async function createNativeOrder(request: Request, body: unknown) {
   if (!Number.isInteger(waterCanQuantity) || waterCanQuantity < 0 || waterCanQuantity > 30 ||
       !Number.isInteger(milkQuantity) || milkQuantity < 0 || milkQuantity > 60 ||
       !Number.isInteger(curdQuantity) || curdQuantity < 0 || curdQuantity > 60 ||
+      rawAdditionalItems.length > 20 ||
       (!addressId && !explicitAddress) || floorCount < 0 || floorCount > 100) {
     return { ok: false as const, status: 400, error: "Choose valid product quantities and complete the delivery address." };
   }
@@ -375,6 +377,34 @@ export async function createNativeOrder(request: Request, body: unknown) {
   }
 
   const catalog = await readNativeCatalog(sql);
+  const catalogByKey = new Map(catalog.products.map((product) => [product.productKey, product]));
+  const additionalQuantities = new Map<string, number>();
+  for (const raw of rawAdditionalItems) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return { ok: false as const, status: 400, error: "Invalid additional product selection." };
+    }
+    const item = raw as Record<string, unknown>;
+    const key = typeof item.productKey === "string" ? item.productKey.trim() : "";
+    const quantity = Number(item.quantity);
+    const product = catalogByKey.get(key);
+    if (!product || ["egg", "water", "milk", "curd"].includes(key) || !product.enabled ||
+        !Number.isInteger(quantity) || quantity < 0 || quantity > product.maxPerOrder) {
+      return { ok: false as const, status: 400, error: "One of the selected products is unavailable or has an invalid quantity." };
+    }
+    if (quantity > 0) additionalQuantities.set(key, (additionalQuantities.get(key) ?? 0) + quantity);
+  }
+  const additionalLines = [...additionalQuantities.entries()].map(([productKey, quantity]) => {
+    const product = catalogByKey.get(productKey)!;
+    return {
+      productKey,
+      productName: product.productName,
+      iconEmoji: product.iconEmoji,
+      packLabel: product.packLabel,
+      unitPricePaise: product.unitPricePaise,
+      quantity,
+      lineTotalPaise: product.unitPricePaise * quantity,
+    };
+  });
   if (milkQuantity > 0 && !catalog.milk.enabled) {
     return { ok: false as const, status: 409, error: "Milk is not available yet. Please refresh the product list." };
   }
@@ -403,12 +433,13 @@ export async function createNativeOrder(request: Request, body: unknown) {
   const assigned = eligibility.selectedVendor;
 
   // Atomically reserve inventory for every requested SKU before creating the order.
-  const reserved: Array<{ productKey: "egg" | "water" | "milk" | "curd"; qty: number }> = [];
-  const requestedLines: Array<{ productKey: "egg" | "water" | "milk" | "curd"; qty: number }> = [
+  const reserved: Array<{ productKey: string; qty: number }> = [];
+  const requestedLines: Array<{ productKey: string; qty: number }> = [
     { productKey: "egg", qty: eggQuantity },
     { productKey: "water", qty: waterCanQuantity },
     { productKey: "milk", qty: milkQuantity },
     { productKey: "curd", qty: curdQuantity },
+    ...additionalLines.map((item) => ({ productKey: item.productKey, qty: item.quantity })),
   ];
   for (const line of requestedLines) {
     if (line.qty <= 0) continue;
@@ -444,10 +475,11 @@ export async function createNativeOrder(request: Request, body: unknown) {
   const curdUnitPricePaise = curdQuantity > 0 ? catalog.curd.unitPricePaise : 0;
   const bottleDepositPaise = waterCanQuantity > 0 && !emptyBottlesToReturn ? waterCanQuantity * 15000 : 0;
   const floorDeliveryChargePaise = 0;
+  const additionalItemsTotalPaise = additionalLines.reduce((sum, item) => sum + item.lineTotalPaise, 0);
   const totalPaise =
     eggQuantity * eggUnitPricePaise + waterCanQuantity * waterCanUnitPricePaise +
     milkQuantity * milkUnitPricePaise + curdQuantity * curdUnitPricePaise +
-    bottleDepositPaise + floorDeliveryChargePaise;
+    additionalItemsTotalPaise + bottleDepositPaise + floorDeliveryChargePaise;
   if (totalPaise <= 0) {
     return { ok: false as const, status: 400, error: "The order total must be greater than zero." };
   }
@@ -465,9 +497,9 @@ export async function createNativeOrder(request: Request, body: unknown) {
          address_label, address_line, city, pincode, latitude, longitude, delivery_instructions,
          delivery_zone_id, delivery_distance_meters, product_type,
          water_can_quantity, milk_quantity, curd_quantity, milk_unit_price_paise, curd_unit_price_paise,
-         bottle_deposit_paise, empty_bottles_to_return, floor_count, floor_delivery_charge_paise, payment_status)
+         bottle_deposit_paise, empty_bottles_to_return, floor_count, floor_delivery_charge_paise, payment_status, additional_items)
        values ($1,$2,$3,$4,$5,$6,$7,'cash_on_delivery','placed',$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,
-         'egg',$22,$23,$24,$25,$26,$27,$28,$29,$30,'pending')`,
+         'egg',$22,$23,$24,$25,$26,$27,$28,$29,$30,'pending',$31)`,
       [orderId, customer.id, customer.phone, customer.name, eggQuantity, eggUnitPricePaise, totalPaise,
         assigned.id, assigned.name, assigned.name, assigned.phone, encryptOtp(deliveryOtp),
         address.label, address.line, address.city, address.pincode,
@@ -475,7 +507,7 @@ export async function createNativeOrder(request: Request, body: unknown) {
         assigned.zoneId, assigned.distanceMeters,
         waterCanQuantity, milkQuantity, curdQuantity,
         milkUnitPricePaise, curdUnitPricePaise, bottleDepositPaise, emptyBottlesToReturn,
-        floorCount, floorDeliveryChargePaise],
+        floorCount, floorDeliveryChargePaise, JSON.stringify(additionalLines)],
     );
   } catch (err) {
     for (const prior of reserved) {
@@ -504,6 +536,7 @@ export async function createNativeOrder(request: Request, body: unknown) {
       waterCanQuantity,
       milkQuantity,
       curdQuantity,
+      additionalItems: additionalLines,
       unitPricePaise: eggUnitPricePaise,
       waterCanUnitPricePaise,
       milkUnitPricePaise,
