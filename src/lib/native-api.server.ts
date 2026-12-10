@@ -377,6 +377,12 @@ export async function createNativeOrder(request: Request, body: unknown) {
   }
 
   const catalog = await readNativeCatalog(sql);
+  if (eggQuantity > 0 && !catalog.egg.enabled) {
+    return { ok: false as const, status: 409, error: "Eggs are currently unavailable. Please refresh the catalogue." };
+  }
+  if (waterCanQuantity > 0 && !catalog.water.enabled) {
+    return { ok: false as const, status: 409, error: "Water cans are currently unavailable. Please refresh the catalogue." };
+  }
   const catalogByKey = new Map(catalog.products.map((product) => [product.productKey, product]));
   const additionalQuantities = new Map<string, number>();
   for (const raw of rawAdditionalItems) {
