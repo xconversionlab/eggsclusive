@@ -66,6 +66,7 @@ type CustomerOrder = {
   partnerName?: string;
   partnerPhone?: string;
   refundPaise?: number;
+  paymentStatus: string;
 };
 
 type Complaint = { id: string; message: string; createdAt: string };
@@ -180,6 +181,63 @@ async function customerApi<T>(path: string, body?: unknown): Promise<T> {
   return payload;
 }
 
+type RazorpayCheckoutResponse = {
+  razorpay_payment_id: string;
+  razorpay_order_id: string;
+  razorpay_signature: string;
+};
+type RazorpayCheckoutOptions = {
+  key: string;
+  amount: number;
+  currency: string;
+  name: string;
+  description: string;
+  order_id: string;
+  prefill: { name: string; contact: string };
+  theme: { color: string };
+  handler: (response: RazorpayCheckoutResponse) => void;
+  modal: { ondismiss: () => void };
+};
+type RazorpayCheckoutInstance = {
+  open: () => void;
+  on: (event: string, callback: (response: { error?: { description?: string } }) => void) => void;
+};
+type RazorpayCheckoutConstructor = new (options: RazorpayCheckoutOptions) => RazorpayCheckoutInstance;
+
+async function openRazorpayCheckout(options: RazorpayCheckoutOptions): Promise<RazorpayCheckoutResponse> {
+  const scriptUrl = "https://checkout.razorpay.com/v1/checkout.js";
+  const win = window as Window & { Razorpay?: RazorpayCheckoutConstructor };
+  if (!win.Razorpay) {
+    await new Promise<void>((resolve, reject) => {
+      const existing = document.querySelector<HTMLScriptElement>(`script[src="${scriptUrl}"]`);
+      if (existing) {
+        existing.addEventListener("load", () => resolve(), { once: true });
+        existing.addEventListener("error", () => reject(new Error("Razorpay Checkout could not be loaded.")), { once: true });
+        if (win.Razorpay) resolve();
+        return;
+      }
+      const script = document.createElement("script");
+      script.src = scriptUrl;
+      script.async = true;
+      script.onload = () => resolve();
+      script.onerror = () => reject(new Error("Razorpay Checkout could not be loaded. Check your connection and retry."));
+      document.body.appendChild(script);
+    });
+  }
+  if (!win.Razorpay) throw new Error("Razorpay Checkout is unavailable. Please retry.");
+  return new Promise<RazorpayCheckoutResponse>((resolve, reject) => {
+    const checkout = new win.Razorpay!({
+      ...options,
+      handler: resolve,
+      modal: { ondismiss: () => reject(new Error("Payment window closed before payment was confirmed.")) },
+    });
+    checkout.on("payment.failed", (response) => {
+      reject(new Error(response.error?.description || "Razorpay could not complete the payment."));
+    });
+    checkout.open();
+  });
+}
+
 function mapServerAddress(row: Record<string, unknown>, recipient: string): Address {
   const label = String(row.label ?? "Home");
   return {
@@ -241,6 +299,7 @@ function mapServerOrder(row: Record<string, unknown>, recipient: string): Custom
     partnerName: String(row.partnerName ?? ""),
     partnerPhone: String(row.partnerPhone ?? ""),
     refundPaise: row.refundApplied ? Number(row.totalPaise ?? 0) : 0,
+    paymentStatus: String(row.paymentStatus ?? "pending"),
   };
 }
 
@@ -632,6 +691,7 @@ export function SpencersCustomerApp() {
   const [hydrated, setHydrated] = useState(false);
   const [authBusy, setAuthBusy] = useState(false);
   const [orderBusy, setOrderBusy] = useState(false);
+  const [paymentMethod, setPaymentMethod] = useState<"cash_on_delivery" | "razorpay">("cash_on_delivery");
   const [resendIn, setResendIn] = useState(0);
   const [tab, setTab] = useState<Tab>("home");
   const [orderFilter, setOrderFilter] = useState<OrderFilter>("all");
@@ -1004,13 +1064,17 @@ export function SpencersCustomerApp() {
     }
     setOrderBusy(true);
     try {
-      const result = await customerApi<{ order: Record<string, unknown> }>("/api/native/orders", {
+      const result = await customerApi<{
+        order: Record<string, unknown>;
+        razorpay?: { keyId: string; orderId: string; amount: number; currency: string };
+      }>("/api/native/orders", {
         eggQuantity: data.quantities.egg,
         waterCanQuantity: data.quantities.water,
         milkQuantity: data.quantities.milk,
         curdQuantity: data.quantities.curd,
         emptyBottlesToReturn: !data.noEmptyBottles,
         floorCount: 0,
+        paymentMethod,
         address: {
           label: activeAddress.label,
           door: activeAddress.line1,
@@ -1021,19 +1085,55 @@ export function SpencersCustomerApp() {
           pincode: activeAddress.pincode,
         },
       });
-      const placed = mapServerOrder(result.order, data.profile.name);
+
+      if (paymentMethod === "razorpay") {
+        if (!result.razorpay?.keyId || !result.razorpay.orderId || !result.razorpay.amount) {
+          throw new Error("Razorpay order details were not returned. Please contact support before retrying.");
+        }
+        const callback = await openRazorpayCheckout({
+          key: result.razorpay.keyId,
+          amount: result.razorpay.amount,
+          currency: result.razorpay.currency,
+          name: "Spencer's Enterprises",
+          description: "Customer order payment",
+          order_id: result.razorpay.orderId,
+          prefill: { name: data.profile.name, contact: data.profile.phone },
+          theme: { color: "#082B49" },
+          handler: () => undefined,
+          modal: { ondismiss: () => undefined },
+        });
+        const verification = await customerApi<{ paymentStatus: string }>("/api/native/payments/verify", {
+          orderId: String(result.order.id ?? ""),
+          razorpay_payment_id: callback.razorpay_payment_id,
+          razorpay_order_id: callback.razorpay_order_id,
+          razorpay_signature: callback.razorpay_signature,
+        });
+        if (verification.paymentStatus !== "paid") {
+          throw new Error("Payment is awaiting provider confirmation. Do not pay again; refresh your order status shortly.");
+        }
+        setNotice("Payment received successfully. Your order is confirmed.");
+      } else {
+        setNotice("Cash-on-delivery order placed successfully.");
+      }
+
+      const placed = mapServerOrder({
+        ...result.order,
+        paymentStatus: paymentMethod === "razorpay" ? "paid" : "pending",
+      }, data.profile.name);
       setData((current) => ({
         ...current,
         orders: [placed, ...current.orders.filter((order) => order.id !== placed.id)],
         quantities: { egg: 0, water: 0, milk: 0, curd: 0 },
         noEmptyBottles: false,
       }));
+      setPaymentMethod("cash_on_delivery");
       setOrderFilter("all");
       setTab("activity");
-      setNotice(`Order ${placed.id} placed successfully. Track delivery updates here.`);
       try { await refreshCustomerData({ name: data.profile.name, phone: data.profile.phone }); } catch { /* order was accepted; refresh on next visit */ }
     } catch (error) {
-      setNotice(error instanceof Error ? error.message : "Could not place your order. Please try again.");
+      const message = error instanceof Error ? error.message : "Could not complete checkout. Please try again.";
+      setNotice(message);
+      try { await refreshCustomerData({ name: data.profile.name, phone: data.profile.phone }); } catch { /* keep current customer state */ }
     } finally {
       setOrderBusy(false);
     }
@@ -1574,13 +1674,45 @@ export function SpencersCustomerApp() {
                   </div>
                 </div>
 
+                <div className="mt-5 space-y-2.5" aria-label="Payment method">
+                  <p className="text-sm font-semibold text-customer-ink">Payment method</p>
+                  <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-customer-line bg-white p-3.5">
+                    <input
+                      type="radio"
+                      name="payment-method"
+                      value="cash_on_delivery"
+                      checked={paymentMethod === "cash_on_delivery"}
+                      onChange={() => setPaymentMethod("cash_on_delivery")}
+                      className="mt-1 accent-[#082B49]"
+                    />
+                    <span className="min-w-0">
+                      <span className="block text-sm font-semibold text-customer-ink">Cash on delivery</span>
+                      <span className="block text-xs text-customer-muted">Pay the delivery partner when your order arrives.</span>
+                    </span>
+                  </label>
+                  <label className="flex cursor-pointer items-start gap-3 rounded-xl border border-customer-line bg-white p-3.5">
+                    <input
+                      type="radio"
+                      name="payment-method"
+                      value="razorpay"
+                      checked={paymentMethod === "razorpay"}
+                      onChange={() => setPaymentMethod("razorpay")}
+                      className="mt-1 accent-[#082B49]"
+                    />
+                    <span className="min-w-0">
+                      <span className="block text-sm font-semibold text-customer-ink">Pay online with Razorpay</span>
+                      <span className="block text-xs text-customer-muted">UPI, cards and other enabled payment methods.</span>
+                    </span>
+                  </label>
+                </div>
+
                 <button
                   type="button"
                   onClick={placeOrder}
                   disabled={selectedCount === 0 || orderBusy || (data.quantities.egg > 0 && data.quantities.egg < MIN_EGG_QUANTITY) || !activeAddress}
                   className="press mt-5 flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-brand px-4 text-sm font-semibold text-white transition hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-40"
                 >
-                  {orderBusy ? "Placing order…" : "Place order"}
+                  {orderBusy ? "Processing…" : paymentMethod === "razorpay" ? "Pay securely" : "Place COD order"}
                   <ArrowRight size={17} />
                 </button>
 
@@ -1591,7 +1723,7 @@ export function SpencersCustomerApp() {
                   <strong className="font-medium text-customer-ink">
                     {activeAddress?.label ?? "Add delivery address"}
                   </strong>{" "}
-                  — cash on delivery.
+                  — {paymentMethod === "razorpay" ? "secure online payment" : "cash on delivery"}.
                 </p>
               </section>
             </aside>
