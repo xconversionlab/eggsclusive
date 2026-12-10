@@ -62,7 +62,7 @@ export const Route = createFileRoute("/api/native/$")({
           return apiJson({ ok: false, error: "Not found." }, 404);
         } catch (error) {
           const message = error instanceof Error ? error.message : "request_failed";
-          const status = message === "persistent_database_not_configured" ? 503 : 500;
+          const status = message === "persistent_database_not_configured" || message.includes("razorpay_not_configured") || message.includes("razorpay_webhook_not_configured") ? 503 : message === "razorpay_request_failed" ? 502 : 500;
           return apiJson({
             ok: false,
             error: status === 503
