@@ -69,10 +69,11 @@ type VendorOrder = {
   navigationUrl: string | null;
   createdAt: number;
   statusChangedAt: number;
+  additionalItems: Array<{ productKey: string; productName: string; iconEmoji: string; packLabel: string; unitPricePaise: number; quantity: number; lineTotalPaise: number }>;
 };
 
 type StockRow = {
-  productKey: "egg" | "water" | "milk" | "curd";
+  productKey: string;
   stockUnits: number;
   lowStockAt: number;
   available: boolean;
@@ -109,7 +110,7 @@ type CoverageRequest = {
 };
 
 const DEFAULT_CENTER: MapCoords = { latitude: 13.0067, longitude: 80.2571 };
-const PRODUCT_LABELS: Record<StockRow["productKey"], string> = {
+const PRODUCT_LABELS: Record<string, string> = {
   egg: "Fresh Eggs (units)",
   water: "Water Cans (20L)",
   milk: "Milk (packs)",
@@ -231,12 +232,11 @@ function VendorPortal({ initialTab }: { initialTab: VendorTab }) {
         }));
       }
       const nextDraft: Record<string, { stockUnits: string; lowStockAt: string; available: boolean }> = {};
-      for (const key of ["egg", "water", "milk", "curd"] as const) {
-        const row = s.find((r) => r.productKey === key);
-        nextDraft[key] = {
-          stockUnits: String(row?.stockUnits ?? 0),
-          lowStockAt: String(row?.lowStockAt ?? 10),
-          available: Boolean(row?.available ?? false),
+      for (const row of s) {
+        nextDraft[row.productKey] = {
+          stockUnits: String(row.stockUnits ?? 0),
+          lowStockAt: String(row.lowStockAt ?? 10),
+          available: Boolean(row.available),
         };
       }
       setStockDraft(nextDraft);
@@ -370,7 +370,7 @@ function VendorPortal({ initialTab }: { initialTab: VendorTab }) {
         }),
       });
       setStock(res.stock);
-      setNotice(`${PRODUCT_LABELS[productKey]} inventory saved.`);
+      setNotice(`${PRODUCT_LABELS[productKey] ?? productKey} inventory saved.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not update inventory.");
     } finally {
@@ -774,6 +774,7 @@ function VendorPortal({ initialTab }: { initialTab: VendorTab }) {
                       order.curdQuantity > 0 ? `Curd × ${order.curdQuantity}` : "",
                     ]
                       .filter(Boolean)
+                      .concat(order.additionalItems.map((line) => `${line.iconEmoji} ${line.productName} × ${line.quantity}`))
                       .join(" · ")}
                   </p>
 

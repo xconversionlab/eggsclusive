@@ -155,6 +155,7 @@ type SuperOrder = {
   createdAt: number;
   vendorId: string | null;
   vendorName: string;
+  additionalItems: Array<{ productKey: string; productName: string; iconEmoji: string; packLabel: string; unitPricePaise: number; quantity: number; lineTotalPaise: number }>;
 };
 
 type Complaint = {
@@ -178,11 +179,15 @@ type InventoryRow = {
 };
 
 type CatalogProduct = {
-  productKey: "milk" | "curd";
+  productKey: string;
+  productName: string;
+  iconEmoji: string;
   unitPricePaise: number;
   packLabel: string;
   enabled: boolean;
-  updatedAt: number;
+  sortOrder: number;
+  maxPerOrder: number;
+  updatedAt?: number;
 };
 
 type Tab = "overview" | "coverage" | "orders" | "vendors" | "support" | "inventory" | "catalog";
@@ -328,10 +333,8 @@ export function SuperAdminApp() {
   const [ticketStatus, setTicketStatus] = useState<Record<string, string>>({});
   const [inventoryDraft, setInventoryDraft] = useState<Record<string, { stockUnits: string; lowStockAt: string; available: boolean }>>({});
   const [vendorForm, setVendorForm] = useState({ name: "", phone: "", pincodes: "" });
-  const [catalogDraft, setCatalogDraft] = useState<Record<"milk" | "curd", { price: string; packLabel: string; enabled: boolean }>>({
-    milk: { price: "", packLabel: "", enabled: false },
-    curd: { price: "", packLabel: "", enabled: false },
-  });
+  const [catalogDraft, setCatalogDraft] = useState<CatalogProduct[]>([]);
+  const iconChoices = ["🥚", "💧", "🥛", "🥣", "🍞", "🥬", "🍎", "🍌", "🥕", "🧃", "🧴", "🧼", "🧻", "🍚", "🫙", "📦"];
 
   async function loadAll(key: string) {
     setBusy(true);
@@ -372,22 +375,7 @@ export function SuperAdminApp() {
         item.vendorId + ":" + item.productKey,
         { stockUnits: String(item.stockUnits), lowStockAt: String(item.lowStockAt), available: item.available },
       ])));
-      setCatalogDraft({
-        milk: {
-          price: catalogData.catalog.find((item) => item.productKey === "milk")?.unitPricePaise
-            ? String((catalogData.catalog.find((item) => item.productKey === "milk")!.unitPricePaise) / 100)
-            : "",
-          packLabel: catalogData.catalog.find((item) => item.productKey === "milk")?.packLabel ?? "",
-          enabled: catalogData.catalog.find((item) => item.productKey === "milk")?.enabled ?? false,
-        },
-        curd: {
-          price: catalogData.catalog.find((item) => item.productKey === "curd")?.unitPricePaise
-            ? String((catalogData.catalog.find((item) => item.productKey === "curd")!.unitPricePaise) / 100)
-            : "",
-          packLabel: catalogData.catalog.find((item) => item.productKey === "curd")?.packLabel ?? "",
-          enabled: catalogData.catalog.find((item) => item.productKey === "curd")?.enabled ?? false,
-        },
-      });
+      setCatalogDraft(catalogData.catalog.map((item) => ({ ...item })));
       setSecret(key);
       setConnected(true);
       setNotice("Platform data refreshed.");
@@ -668,37 +656,51 @@ export function SuperAdminApp() {
 
   async function saveCatalog(event: FormEvent) {
     event.preventDefault();
-    const payload = Object.fromEntries(
-      (["milk", "curd"] as const).map((key) => {
-        const price = Number(catalogDraft[key].price || 0);
-        return [
-          key,
-          { unitPricePaise: Math.round(price * 100), packLabel: catalogDraft[key].packLabel.trim(), enabled: catalogDraft[key].enabled },
-        ];
-      }),
-    );
+    const payload = {
+      products: catalogDraft.map((item, index) => ({
+        productKey: item.productKey.trim(),
+        productName: item.productName.trim(),
+        iconEmoji: item.iconEmoji,
+        unitPricePaise: Math.round(Number(item.unitPricePaise || 0)),
+        packLabel: item.packLabel.trim(),
+        enabled: item.enabled,
+        sortOrder: index * 10,
+        maxPerOrder: item.maxPerOrder,
+      })),
+    };
     await mutate(
       "catalog",
       "/catalog",
       payload,
-      (result) => {
-        if (result.catalog) {
-          setCatalogDraft({
-            milk: {
-              price: result.catalog.milk?.unitPricePaise ? String(result.catalog.milk.unitPricePaise / 100) : "",
-              packLabel: result.catalog.milk?.packLabel ?? "",
-              enabled: Boolean(result.catalog.milk?.enabled),
-            },
-            curd: {
-              price: result.catalog.curd?.unitPricePaise ? String(result.catalog.curd.unitPricePaise / 100) : "",
-              packLabel: result.catalog.curd?.packLabel ?? "",
-              enabled: Boolean(result.catalog.curd?.enabled),
-            },
-          });
-        }
+      async (result) => {
+        if (result.catalog) setCatalogDraft(result.catalog);
+        const refreshed = await api<{ inventory: InventoryRow[] }>(secret, "/inventory");
+        setInventory(refreshed.inventory);
+        setInventoryDraft(Object.fromEntries(refreshed.inventory.map((item) => [
+          item.vendorId + ":" + item.productKey,
+          { stockUnits: String(item.stockUnits), lowStockAt: String(item.lowStockAt), available: item.available },
+        ])));
       },
-      "Customer catalogue updated.",
+      "Customer catalogue saved. New products are now available for vendor stock setup.",
     );
+  }
+
+  function addCatalogProduct() {
+    const nextNumber = catalogDraft.length + 1;
+    setCatalogDraft((items) => [...items, {
+      productKey: `new_product_${Date.now().toString(36)}`,
+      productName: "",
+      iconEmoji: "📦",
+      unitPricePaise: 0,
+      packLabel: "",
+      enabled: false,
+      sortOrder: nextNumber * 10,
+      maxPerOrder: 60,
+    }]);
+  }
+
+  function updateCatalogProduct(productKey: string, patch: Partial<CatalogProduct>) {
+    setCatalogDraft((items) => items.map((item) => item.productKey === productKey ? { ...item, ...patch } : item));
   }
 
   const pendingCoverageCount = useMemo(
@@ -1463,6 +1465,7 @@ export function SuperAdminApp() {
                   {order.waterCanQuantity > 0 ? <span className="rounded-lg bg-slate-100 px-2 py-1">{order.waterCanQuantity} water cans</span> : null}
                   {order.milkQuantity > 0 ? <span className="rounded-lg bg-slate-100 px-2 py-1">{order.milkQuantity} milk</span> : null}
                   {order.curdQuantity > 0 ? <span className="rounded-lg bg-slate-100 px-2 py-1">{order.curdQuantity} curd</span> : null}
+                  {order.additionalItems.map((item) => <span key={item.productKey} className="rounded-lg bg-slate-100 px-2 py-1">{item.iconEmoji} {item.productName} × {item.quantity}</span>)}
                   <span className="rounded-lg bg-slate-100 px-2 py-1">{order.paymentStatus}</span>
                 </div>
                 <div className="mt-4 grid gap-2 sm:grid-cols-[1fr_auto]">
@@ -1703,47 +1706,74 @@ export function SuperAdminApp() {
 
         {tab === "catalog" ? (
           <>
-            <div>
-              <h2 className="text-2xl font-extrabold">Customer catalogue</h2>
-              <p className="mt-1 text-sm text-slate-500">Manage the shared Milk and Curd prices and availability.</p>
+            <div className="flex flex-wrap items-end justify-between gap-3">
+              <div>
+                <h2 className="text-2xl font-extrabold">Customer catalogue</h2>
+                <p className="mt-1 text-sm text-slate-500">Add products, choose their icon, set the unit and price, then control availability.</p>
+              </div>
+              <ActionButton type="button" tone="blue" onClick={addCatalogProduct}>
+                <Package size={15} /> Add product
+              </ActionButton>
             </div>
             <Panel>
               <form onSubmit={saveCatalog} className="space-y-4">
-                {(["milk", "curd"] as const).map((key) => (
-                  <div key={key} className="grid gap-3 rounded-xl border border-slate-200 bg-slate-50 p-4 md:grid-cols-[100px_1fr_1fr_auto] md:items-end">
-                    <h3 className="text-lg font-extrabold capitalize">{key}</h3>
-                    <label className="text-[11px] font-bold text-slate-500">
-                      Pack size / unit
-                      <input
-                        value={catalogDraft[key].packLabel}
-                        onChange={(e) => setCatalogDraft((all) => ({ ...all, [key]: { ...all[key], packLabel: e.target.value } }))}
-                        placeholder={key === "milk" ? "500 ml pouch" : "400 g cup"}
-                        className="mt-1 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900"
-                      />
-                    </label>
-                    <label className="text-[11px] font-bold text-slate-500">
-                      Price (₹)
-                      <input
-                        type="number"
-                        min="0"
-                        step="0.01"
-                        value={catalogDraft[key].price}
-                        onChange={(e) => setCatalogDraft((all) => ({ ...all, [key]: { ...all[key], price: e.target.value } }))}
-                        placeholder="0.00"
-                        className="mt-1 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900"
-                      />
-                    </label>
-                    <label className="flex min-h-11 items-center gap-2 text-xs font-semibold">
-                      <input
-                        type="checkbox"
-                        checked={catalogDraft[key].enabled}
-                        onChange={(e) => setCatalogDraft((all) => ({ ...all, [key]: { ...all[key], enabled: e.target.checked } }))}
-                      />{" "}
-                      Enabled
-                    </label>
+                {catalogDraft.map((item, productIndex) => (
+                  <div key={item.updatedAt ? item.productKey : `new-product-${productIndex}`} className="rounded-2xl border border-slate-200 bg-slate-50 p-4">
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-3">
+                        <span className="grid size-11 place-items-center rounded-xl bg-white text-2xl shadow-sm">{item.iconEmoji}</span>
+                        <div>
+                          <h3 className="font-extrabold text-slate-900">{item.productName || "New product"}</h3>
+                          <p className="text-[10px] font-semibold tracking-wide text-slate-400">{item.productKey}</p>
+                        </div>
+                      </div>
+                      <label className="flex items-center gap-2 rounded-full bg-white px-3 py-2 text-xs font-bold">
+                        <input type="checkbox" checked={item.enabled} onChange={(e) => updateCatalogProduct(item.productKey, { enabled: e.target.checked })}/>
+                        Available to customers
+                      </label>
+                    </div>
+                    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+                      <label className="text-[11px] font-bold text-slate-500">
+                        Product name
+                        <input required maxLength={60} value={item.productName} onChange={(e) => updateCatalogProduct(item.productKey, { productName: e.target.value })} placeholder="e.g. Fresh paneer" className="mt-1 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900"/>
+                      </label>
+                      <label className="text-[11px] font-bold text-slate-500">
+                        Product ID
+                        <input required pattern="[a-z][a-z0-9_]{1,39}" title="Use lowercase letters, numbers and underscores; start with a letter." value={item.productKey} readOnly={Boolean(item.updatedAt)} onChange={(e) => updateCatalogProduct(item.productKey, { productKey: e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, "_") })} className="mt-1 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900"/>
+                      </label>
+                      <label className="text-[11px] font-bold text-slate-500">
+                        Icon
+                        <select value={item.iconEmoji} onChange={(e) => updateCatalogProduct(item.productKey, { iconEmoji: e.target.value })} className="mt-1 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-lg text-slate-900">
+                          {iconChoices.map((icon) => <option key={icon} value={icon}>{icon}</option>)}
+                        </select>
+                      </label>
+                      <label className="text-[11px] font-bold text-slate-500">
+                        Pack size / unit
+                        <input required maxLength={60} value={item.packLabel} onChange={(e) => updateCatalogProduct(item.productKey, { packLabel: e.target.value })} placeholder="e.g. 500 g pack" className="mt-1 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900"/>
+                      </label>
+                      <label className="text-[11px] font-bold text-slate-500">
+                        Price (₹)
+                        <input required type="number" min="0" step="0.01" value={(item.unitPricePaise / 100).toFixed(2)} onChange={(e) => updateCatalogProduct(item.productKey, { unitPricePaise: Math.round(Number(e.target.value || 0) * 100) })} className="mt-1 min-h-11 w-full rounded-xl border border-slate-200 bg-white px-3 text-sm text-slate-900"/>
+                      </label>
+                    </div>
+                    <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+                      <label className="text-[11px] font-bold text-slate-500">
+                        Maximum quantity per order
+                        <input type="number" min="1" max="500" value={item.maxPerOrder} onChange={(e) => updateCatalogProduct(item.productKey, { maxPerOrder: Number(e.target.value || 1) })} className="ml-2 min-h-9 w-24 rounded-lg border border-slate-200 bg-white px-2 text-sm text-slate-900"/>
+                      </label>
+                      <p className="text-[10px] text-slate-400">To remove a product from sale, turn off availability. Historical order details remain intact.</p>
+                    </div>
                   </div>
                 ))}
-                <div className="flex justify-end">
+                {catalogDraft.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-slate-300 py-10 text-center">
+                    <Package className="mx-auto mb-2 text-slate-400" size={26}/>
+                    <p className="font-bold text-slate-700">Your catalogue is empty</p>
+                    <p className="mt-1 text-xs text-slate-500">Select Add product to create your first product.</p>
+                  </div>
+                ) : null}
+                <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
+                  <p className="text-xs text-slate-500">{catalogDraft.length} products · New products start with zero stock at every vendor.</p>
                   <ActionButton type="submit" tone="blue" onClick={() => undefined} disabled={busyId === "catalog"}>
                     {busyId === "catalog" ? "Saving…" : "Save catalogue"}
                   </ActionButton>

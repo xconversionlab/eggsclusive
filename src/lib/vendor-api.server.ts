@@ -218,7 +218,7 @@ export async function listVendorOrders(request: Request) {
   const sql = await getSql();
   const rows = await sql.query<Row>(
     "select id,customer_name,customer_phone,quantity,unit_price_paise,water_can_quantity,milk_quantity,curd_quantity," +
-    "milk_unit_price_paise,curd_unit_price_paise,bottle_deposit_paise,empty_bottles_to_return,total_paise," +
+    "milk_unit_price_paise,curd_unit_price_paise,bottle_deposit_paise,additional_items,empty_bottles_to_return,total_paise," +
     "payment_method,payment_status,status,address_label,address_line,city,pincode,latitude,longitude," +
     "coalesce(delivery_instructions,'') as delivery_instructions,delivery_distance_meters,created_at,status_changed_at " +
     "from native_orders where vendor_id=$1 order by created_at desc limit 250",
@@ -240,6 +240,7 @@ export async function listVendorOrders(request: Request) {
         waterCanQuantity: Number(row.water_can_quantity ?? 0),
         milkQuantity: Number(row.milk_quantity ?? 0),
         curdQuantity: Number(row.curd_quantity ?? 0),
+        additionalItems: Array.isArray(row.additional_items) ? row.additional_items : (typeof row.additional_items === "string" ? JSON.parse(row.additional_items) : []),
         milkUnitPricePaise: Number(row.milk_unit_price_paise ?? 0),
         curdUnitPricePaise: Number(row.curd_unit_price_paise ?? 0),
         bottleDepositPaise: Number(row.bottle_deposit_paise ?? 0),
@@ -289,17 +290,19 @@ export async function updateVendorOrderStatus(orderId: string, request: Request,
     const reason = note || "Vendor unable to fulfil the order";
     const updated = await sql.query<Row>(
       "update native_orders set vendor_id=null,partner_shop='',partner_name='',partner_phone='',updated_at=now(),status_changed_at=now() " +
-      "where id=$1 and vendor_id=$2 and status='placed' returning id, quantity, water_can_quantity, milk_quantity, curd_quantity, delivery_zone_id",
+      "where id=$1 and vendor_id=$2 and status='placed' returning id, quantity, water_can_quantity, milk_quantity, curd_quantity, additional_items, delivery_zone_id",
       [orderId, auth.vendor.id],
     );
     if (!updated[0]) return { ok: false as const, status: 409, error: "Order changed elsewhere. Refresh and try again." };
     // Restore stock reserved at order placement if zone-routed.
     if (updated[0].delivery_zone_id) {
-      const restockLines: Array<{ key: "egg" | "water" | "milk" | "curd"; qty: number }> = [
+      const restockLines: Array<{ key: string; qty: number }> = [
         { key: "egg", qty: Number(updated[0].quantity ?? 0) },
         { key: "water", qty: Number(updated[0].water_can_quantity ?? 0) },
         { key: "milk", qty: Number(updated[0].milk_quantity ?? 0) },
         { key: "curd", qty: Number(updated[0].curd_quantity ?? 0) },
+        ...((Array.isArray(updated[0].additional_items) ? updated[0].additional_items : []) as Array<{ productKey: string; quantity: number }>)
+          .map((item) => ({ key: item.productKey, qty: Number(item.quantity) })),
       ];
       for (const line of restockLines) {
         if (line.qty <= 0) continue;
@@ -362,15 +365,19 @@ export async function updateVendorStock(request: Request, body: unknown) {
   if (!auth) return { ok: false as const, status: 401, error: "Vendor session expired. Sign in again." };
   if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false as const, status: 400, error: "Invalid stock update." };
   const value = body as Record<string, unknown>;
-  const key = typeof value.productKey === "string" ? value.productKey : "";
-  const allowed = new Set(["egg", "water", "milk", "curd"]);
+  const key = typeof value.productKey === "string" ? value.productKey.trim().toLowerCase() : "";
   const stock = Number(value.stockUnits);
   const low = Number(value.lowStockAt);
-  if (!allowed.has(key) || !Number.isInteger(stock) || stock < 0 || stock > 100000 ||
+  if (!/^[a-z][a-z0-9_]{1,39}$/.test(key) || !Number.isInteger(stock) || stock < 0 || stock > 100000 ||
       !Number.isInteger(low) || low < 0 || low > 100000 || typeof value.available !== "boolean") {
     return { ok: false as const, status: 400, error: "Enter valid stock and availability values." };
   }
   const sql = await getSql();
+  const product = await sql.query<Row>("select product_key,enabled from native_product_catalog where product_key=$1 limit 1", [key]);
+  if (!product[0]) return { ok: false as const, status: 404, error: "Product does not exist in the customer catalogue." };
+  if (value.available === true && product[0].enabled !== true) {
+    return { ok: false as const, status: 409, error: "This product is disabled by Super Admin. Enable it in the catalogue first." };
+  }
   await sql.query(
     "insert into native_vendor_inventory(vendor_id,product_key,stock_units,low_stock_at,available,updated_at) " +
     "values($1,$2,$3,$4,$5,now()) on conflict(vendor_id,product_key) do update set " +
@@ -605,12 +612,12 @@ export async function createSuperAdminVendor(request: Request, body: unknown) {
     ["VN-" + randomUUID(), name, "+91" + phone, pins, shopCoords?.latitude ?? null, shopCoords?.longitude ?? null, shopAddress, priority],
   );
   const vendor = mapVendor(rows[0]);
-  for (const productKey of ["egg", "water", "milk", "curd"]) {
-    await sql.query(
-      "insert into native_vendor_inventory(vendor_id,product_key,stock_units,low_stock_at,available) values($1,$2,0,10,false) on conflict(vendor_id,product_key) do nothing",
-      [vendor.id, productKey],
-    );
-  }
+  await sql.query(
+    `insert into native_vendor_inventory(vendor_id,product_key,stock_units,low_stock_at,available)
+     select $1, product_key, 0, 10, false from native_product_catalog
+     on conflict(vendor_id,product_key) do nothing`,
+    [vendor.id],
+  );
   return { ok: true as const, vendor };
 }
 
@@ -1154,7 +1161,7 @@ export async function listSuperAdminOrders(request: Request) {
   const sql = await getSql();
   const rows = await sql.query<Row>(
     "select o.id,o.customer_name,o.customer_phone,o.quantity,o.unit_price_paise,o.water_can_quantity," +
-    "o.milk_quantity,o.curd_quantity,o.milk_unit_price_paise,o.curd_unit_price_paise,o.bottle_deposit_paise," +
+    "o.milk_quantity,o.curd_quantity,o.milk_unit_price_paise,o.curd_unit_price_paise,o.bottle_deposit_paise,o.additional_items," +
     "o.total_paise,o.payment_method,o.payment_status,o.status,o.partner_shop,o.partner_name,o.partner_phone," +
     "o.address_label,o.address_line,o.city,o.pincode,o.latitude,o.longitude,o.created_at,o.status_changed_at,o.vendor_id," +
     "v.name as assigned_vendor_name " +
@@ -1169,6 +1176,7 @@ export async function listSuperAdminOrders(request: Request) {
       waterCanQuantity: Number(row.water_can_quantity ?? 0), milkQuantity: Number(row.milk_quantity ?? 0),
       curdQuantity: Number(row.curd_quantity ?? 0), milkUnitPricePaise: Number(row.milk_unit_price_paise ?? 0),
       curdUnitPricePaise: Number(row.curd_unit_price_paise ?? 0), bottleDepositPaise: Number(row.bottle_deposit_paise ?? 0),
+      additionalItems: Array.isArray(row.additional_items) ? row.additional_items : (typeof row.additional_items === "string" ? JSON.parse(row.additional_items) : []),
       totalPaise: Number(row.total_paise ?? 0), paymentMethod: String(row.payment_method ?? ""),
       paymentStatus: String(row.payment_status ?? "pending"), status: String(row.status ?? ""),
       partnerShop: String(row.partner_shop ?? ""), partnerName: String(row.partner_name ?? ""),
@@ -1254,12 +1262,9 @@ export async function listSuperAdminInventory(request: Request) {
 export async function updateSuperAdminInventory(request: Request, vendorId: string, productKey: string, body: unknown) {
   requirePersistentDatabase();
   if (!isSuperAdminRequest(request)) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
-  if (!["egg", "water", "milk", "curd"].includes(productKey)) {
-    return { ok: false as const, status: 400, error: "Unsupported inventory product." };
-  }
-  if (!body || typeof body !== "object" || Array.isArray(body)) {
-    return { ok: false as const, status: 400, error: "Invalid inventory update." };
-  }
+  const key = productKey.trim().toLowerCase();
+  if (!/^[a-z][a-z0-9_]{1,39}$/.test(key)) return { ok: false as const, status: 400, error: "Unsupported inventory product." };
+  if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false as const, status: 400, error: "Invalid inventory update." };
   const value = body as Record<string, unknown>;
   const stock = Number(value.stockUnits);
   const low = Number(value.lowStockAt);
@@ -1270,13 +1275,18 @@ export async function updateSuperAdminInventory(request: Request, vendorId: stri
   const sql = await getSql();
   const vendor = await sql.query<Row>("select id from native_vendors where id=$1 limit 1", [vendorId]);
   if (!vendor[0]) return { ok: false as const, status: 404, error: "Vendor not found." };
+  const product = await sql.query<Row>("select product_key,enabled from native_product_catalog where product_key=$1 limit 1", [key]);
+  if (!product[0]) return { ok: false as const, status: 404, error: "Product does not exist in the customer catalogue." };
+  if (value.available === true && product[0].enabled !== true) {
+    return { ok: false as const, status: 409, error: "This product is disabled in the customer catalogue. Enable it before making stock available." };
+  }
   await sql.query(
     "insert into native_vendor_inventory(vendor_id,product_key,stock_units,low_stock_at,available,updated_at) " +
     "values($1,$2,$3,$4,$5,now()) on conflict(vendor_id,product_key) do update set " +
     "stock_units=excluded.stock_units,low_stock_at=excluded.low_stock_at,available=excluded.available,updated_at=now()",
-    [vendorId, productKey, stock, low, value.available],
+    [vendorId, key, stock, low, value.available],
   );
-  return { ok: true as const, vendorId, productKey, stockUnits: stock, lowStockAt: low, available: value.available };
+  return { ok: true as const, vendorId, productKey: key, stockUnits: stock, lowStockAt: low, available: value.available };
 }
 
 export async function getSuperAdminCatalog(request: Request) {
@@ -1284,13 +1294,19 @@ export async function getSuperAdminCatalog(request: Request) {
   if (!isSuperAdminRequest(request)) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
   const sql = await getSql();
   const rows = await sql.query<Row>(
-    "select product_key,unit_price_paise,pack_label,enabled,updated_at from native_product_catalog order by product_key",
+    "select product_key,product_name,icon_emoji,unit_price_paise,pack_label,enabled,sort_order,max_per_order,updated_at from native_product_catalog order by sort_order asc,product_name asc",
   );
   return {
     ok: true as const,
     catalog: rows.map((row) => ({
-      productKey: String(row.product_key), unitPricePaise: Number(row.unit_price_paise),
-      packLabel: String(row.pack_label), enabled: Boolean(row.enabled),
+      productKey: String(row.product_key),
+      productName: String(row.product_name || row.product_key),
+      iconEmoji: String(row.icon_emoji || "📦"),
+      unitPricePaise: Number(row.unit_price_paise),
+      packLabel: String(row.pack_label),
+      enabled: Boolean(row.enabled),
+      sortOrder: Number(row.sort_order ?? 100),
+      maxPerOrder: Number(row.max_per_order ?? 60),
       updatedAt: new Date(String(row.updated_at)).getTime(),
     })),
   };
@@ -1303,28 +1319,49 @@ export async function updateSuperAdminCatalog(request: Request, body: unknown) {
     return { ok: false as const, status: 400, error: "Invalid catalogue update." };
   }
   const value = body as Record<string, unknown>;
-  const updates: Array<{ key: "milk" | "curd"; price: number; label: string; enabled: boolean }> = [];
-  for (const key of ["milk", "curd"] as const) {
-    const item = value[key];
-    if (!item || typeof item !== "object" || Array.isArray(item)) {
-      return { ok: false as const, status: 400, error: "Supply both Milk and Curd settings." };
-    }
-    const product = item as Record<string, unknown>;
-    const price = Number(product.unitPricePaise);
-    const label = typeof product.packLabel === "string" ? product.packLabel.trim().slice(0, 60) : "";
-    if (!Number.isInteger(price) || price < 0 || price > 100000000 ||
-        typeof product.enabled !== "boolean" || (product.enabled && (price <= 0 || !label))) {
-      return { ok: false as const, status: 400, error: "Enter a valid price and pack label for each enabled product." };
-    }
-    updates.push({ key, price, label, enabled: product.enabled });
+  const items = Array.isArray(value.products) ? value.products : null;
+  if (!items || items.length < 1 || items.length > 100) {
+    return { ok: false as const, status: 400, error: "Add at least one product and keep the catalogue under 100 items." };
   }
   const sql = await getSql();
-  for (const item of updates) {
+  const seen = new Set<string>();
+  for (const raw of items) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      return { ok: false as const, status: 400, error: "Invalid product entry." };
+    }
+    const item = raw as Record<string, unknown>;
+    const key = typeof item.productKey === "string" ? item.productKey.trim().toLowerCase() : "";
+    const name = typeof item.productName === "string" ? item.productName.trim().slice(0, 60) : "";
+    const icon = typeof item.iconEmoji === "string" ? item.iconEmoji.trim().slice(0, 12) : "📦";
+    const price = Number(item.unitPricePaise);
+    const label = typeof item.packLabel === "string" ? item.packLabel.trim().slice(0, 60) : "";
+    const enabled = item.enabled === true;
+    const sortOrder = Number.isInteger(item.sortOrder) ? Number(item.sortOrder) : 100;
+    const maxPerOrder = Number.isInteger(item.maxPerOrder) ? Number(item.maxPerOrder) : 60;
+    if (!/^[a-z][a-z0-9_]{1,39}$/.test(key) || seen.has(key)) {
+      return { ok: false as const, status: 400, error: "Product ID must be unique and use lowercase letters, numbers or underscores." };
+    }
+    seen.add(key);
+    if (!name || !icon || !Number.isInteger(price) || price < 0 || price > 100000000 ||
+        sortOrder < 0 || sortOrder > 10000 || maxPerOrder < 1 || maxPerOrder > 500 ||
+        (enabled && (price < 1 || !label))) {
+      return { ok: false as const, status: 400, error: `Check the name, icon, unit, price and order limit for ${key || "this product"}.` };
+    }
     await sql.query(
-      "insert into native_product_catalog(product_key,unit_price_paise,pack_label,enabled,updated_at) " +
-      "values($1,$2,$3,$4,now()) on conflict(product_key) do update set " +
-      "unit_price_paise=excluded.unit_price_paise,pack_label=excluded.pack_label,enabled=excluded.enabled,updated_at=now()",
-      [item.key, item.price, item.label, item.enabled],
+      `insert into native_product_catalog
+        (product_key,product_name,icon_emoji,unit_price_paise,pack_label,enabled,sort_order,max_per_order,updated_at)
+       values($1,$2,$3,$4,$5,$6,$7,$8,now())
+       on conflict(product_key) do update set
+        product_name=excluded.product_name,icon_emoji=excluded.icon_emoji,
+        unit_price_paise=excluded.unit_price_paise,pack_label=excluded.pack_label,
+        enabled=excluded.enabled,sort_order=excluded.sort_order,max_per_order=excluded.max_per_order,updated_at=now()`,
+      [key, name, icon, price, label, enabled, sortOrder, maxPerOrder],
+    );
+    await sql.query(
+      `insert into native_vendor_inventory(vendor_id,product_key,stock_units,low_stock_at,available)
+       select id,$1,0,10,false from native_vendors
+       on conflict(vendor_id,product_key) do nothing`,
+      [key],
     );
   }
   return await getSuperAdminCatalog(request);
