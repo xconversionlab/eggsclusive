@@ -267,7 +267,7 @@ export async function evaluateDeliveryEligibility(
     const stockIssues: string[] = [];
     if (hasProductRequirements) {
       for (const [product, needed] of Object.entries(requested)) {
-        if (needed <= 0) continue;
+        if (needed === undefined || needed <= 0) continue;
         const item = vendorInv?.get(product);
         if (!item || !item.available) {
           stockIssues.push(`${product} unavailable`);

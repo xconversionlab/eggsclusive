@@ -7,6 +7,7 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -15,12 +16,18 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Inventory2
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Remove
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.ExitToApp
 import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -44,12 +51,12 @@ import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
-private val Navy = Color(0xFF07172E)
-private val Blue = Color(0xFF168DE5)
-private val Paper = Color(0xFFF4F7FB)
+private val Navy = Color(0xFF10243C)
+private val Blue = Color(0xFF1265B3)
+private val Paper = Color(0xFFF5F7FA)
 private val Ink = Color(0xFF14243A)
-private val Muted = Color(0xFF6B7A90)
-private val Line = Color(0xFFDCE5F0)
+private val Muted = Color(0xFF53657A)
+private val Line = Color(0xFFE0E7EF)
 private val Green = Color(0xFF16845A)
 private val Red = Color(0xFFB42318)
 private const val PREFS = "spencers_vendor_session"
@@ -58,15 +65,14 @@ private const val KEY_ALIAS = "spencers_vendor_session_key"
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = android.graphics.Color.rgb(244, 247, 251)
-        window.navigationBarColor = android.graphics.Color.WHITE
-        window.decorView.systemUiVisibility =
-            android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        enableEdgeToEdge()
         setContent {
             MaterialTheme(colorScheme = lightColorScheme(
                 primary = Navy, onPrimary = Color.White, secondary = Blue,
                 background = Paper, surface = Color.White, onSurface = Ink, outline = Line,
-            )) { VendorApp() }
+            ), shapes = Shapes(extraSmall = RoundedCornerShape(6.dp), small = RoundedCornerShape(10.dp), medium = RoundedCornerShape(14.dp), large = RoundedCornerShape(18.dp), extraLarge = RoundedCornerShape(24.dp))) {
+                Surface(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)), color = Paper) { VendorApp() }
+            }
         }
     }
 }
@@ -301,19 +307,20 @@ private fun VendorApp() {
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Column(Modifier.weight(1f)) {
-                    Text("SPENCER'S ENTERPRISES", color = Blue, fontWeight = FontWeight.ExtraBold, fontSize = 10.sp, letterSpacing = 1.5.sp)
-                    Text("Vendor", color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 23.sp)
+                    Text("SPENCER'S ENTERPRISES", color = Blue, fontWeight = FontWeight.Bold, fontSize = 10.sp, letterSpacing = 1.5.sp)
+                    Text("Partner workspace", color = Navy, fontWeight = FontWeight.Bold, fontSize = 20.sp)
                     Text(profile.name, color = Muted, fontSize = 12.sp, maxLines = 1)
                 }
-                TextButton(onClick = ::refresh, enabled = !loading) { Text("Refresh") }
-                TextButton(onClick = ::logout) { Text("Sign out") }
+                IconButton(onClick = ::refresh, enabled = !loading) { Icon(Icons.Filled.Refresh, "Refresh", tint = Navy) }
+                IconButton(onClick = ::logout) { Icon(Icons.Filled.ExitToApp, "Sign out", tint = Navy) }
             }
         },
         bottomBar = {
-            NavigationBar(containerColor = Color.White) {
-                NavigationBarItem(tab == "orders", { tab = "orders" }, icon = { Icon(Icons.Filled.ReceiptLong, null) }, label = { Text("Orders") })
-                NavigationBarItem(tab == "stock", { tab = "stock" }, icon = { Icon(Icons.Filled.Inventory2, null) }, label = { Text("Stock") })
-                NavigationBarItem(tab == "shop", { tab = "shop" }, icon = { Icon(Icons.Filled.Storefront, null) }, label = { Text("Shop") })
+            NavigationBar(containerColor = Color.White, tonalElevation = 0.dp) {
+                val navColors = NavigationBarItemDefaults.colors(selectedIconColor = Blue, selectedTextColor = Navy, indicatorColor = Color(0xFFEAF2FA), unselectedIconColor = Muted, unselectedTextColor = Muted)
+                NavigationBarItem(tab == "orders", { tab = "orders" }, icon = { Icon(Icons.Filled.ReceiptLong, null) }, label = { Text("Orders", fontWeight = FontWeight.SemiBold) }, colors = navColors)
+                NavigationBarItem(tab == "stock", { tab = "stock" }, icon = { Icon(Icons.Filled.Inventory2, null) }, label = { Text("Stock", fontWeight = FontWeight.SemiBold) }, colors = navColors)
+                NavigationBarItem(tab == "shop", { tab = "shop" }, icon = { Icon(Icons.Filled.Storefront, null) }, label = { Text("Shop", fontWeight = FontWeight.SemiBold) }, colors = navColors)
             }
         },
     ) { padding ->
@@ -394,12 +401,12 @@ private fun VendorLogin(onSignedIn: (String) -> Unit) {
         verticalArrangement = Arrangement.Center,
     ) {
         Box(Modifier.size(60.dp).background(Navy, RoundedCornerShape(18.dp)), contentAlignment = Alignment.Center) {
-            Text("S", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.ExtraBold)
+            Text("S", color = Color.White, fontSize = 30.sp, fontWeight = FontWeight.Bold)
         }
         Spacer(Modifier.height(20.dp))
-        Text("SPENCER'S ENTERPRISES", color = Blue, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.8.sp)
-        Text("Vendor App", color = Navy, fontSize = 32.sp, fontWeight = FontWeight.ExtraBold)
-        Text("Shop orders, stock and availability.", color = Muted, fontSize = 14.sp)
+        Text("SPENCER'S ENTERPRISES", color = Blue, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.8.sp)
+        Text("Partner sign in", color = Navy, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+        Text("Manage your shop, fulfil orders and update inventory.", color = Muted, fontSize = 14.sp, lineHeight = 20.sp)
         Spacer(Modifier.height(22.dp))
         Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(22.dp),
             border = androidx.compose.foundation.BorderStroke(1.dp, Line)) {
@@ -458,7 +465,11 @@ private fun OrdersScreen(
     busy: Boolean, onAction: (VendorOrder, String) -> Unit,
 ) {
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
+            Text("Order overview", color = Navy, fontSize = 24.sp, fontWeight = FontWeight.Bold)
+            Text("Monitor your assigned deliveries", color = Muted, fontSize = 13.sp)
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Metric("New", fresh.toString(), Modifier.weight(1f))
             Metric("Active", active.toString(), Modifier.weight(1f))
             Metric("Delivered", delivered.toString(), Modifier.weight(1f))
@@ -484,9 +495,10 @@ private fun OrdersScreen(
 private fun Metric(label: String, value: String, modifier: Modifier) {
     Card(modifier, colors = CardDefaults.cardColors(containerColor = Color.White),
         border = androidx.compose.foundation.BorderStroke(1.dp, Line), shape = RoundedCornerShape(15.dp)) {
-        Column(Modifier.padding(12.dp)) {
-            Text(label, color = Muted, fontSize = 11.sp)
-            Text(value, color = Navy, fontSize = 24.sp, fontWeight = FontWeight.ExtraBold)
+        Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Box(Modifier.size(7.dp).background(if (label == "New") Blue else if (label == "Delivered") Green else Navy, RoundedCornerShape(4.dp)))
+            Text(value, color = Navy, fontSize = 26.sp, fontWeight = FontWeight.Bold)
+            Text(label, color = Muted, fontSize = 12.sp)
         }
     }
 }
@@ -496,8 +508,10 @@ private fun OrderCard(order: VendorOrder, busy: Boolean, onAction: (VendorOrder,
     Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp),
         border = androidx.compose.foundation.BorderStroke(1.dp, Line)) {
         Column(Modifier.fillMaxWidth().padding(15.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-            Text(order.id + "   ·   " + order.status.replace('_', ' ').uppercase(Locale.US),
-                color = Blue, fontWeight = FontWeight.Bold, fontSize = 11.sp)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(order.id, color = Muted, fontSize = 11.sp, modifier = Modifier.weight(1f), maxLines = 2)
+                VendorStatus(order.status.replace('_', ' '), if (order.status == "cancelled") Red else if (order.status == "delivered") Green else Blue)
+            }
             Text(order.customerName.ifBlank { "Customer" }, color = Navy, fontWeight = FontWeight.Bold, fontSize = 18.sp)
             val products = mutableListOf<String>()
             if (order.eggs > 0) products += "Eggs × " + order.eggs
@@ -505,12 +519,17 @@ private fun OrderCard(order: VendorOrder, busy: Boolean, onAction: (VendorOrder,
             if (order.milk > 0) products += "Milk × " + order.milk
             if (order.curd > 0) products += "Curd × " + order.curd
             products.addAll(order.additionalProducts)
-            Text(products.joinToString("  ·  ").ifBlank { "Items unavailable" }, color = Ink, fontSize = 13.sp)
+            Column(Modifier.fillMaxWidth().background(Paper, RoundedCornerShape(12.dp)).padding(12.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text("ORDER ITEMS", color = Muted, fontSize = 10.sp, letterSpacing = 1.sp)
+                products.forEach { Text(it, color = Ink, fontSize = 14.sp, fontWeight = FontWeight.Medium) }
+                if (products.isEmpty()) Text("Items unavailable", color = Muted, fontSize = 13.sp)
+            }
             Text(order.address, color = Muted, fontSize = 12.sp, lineHeight = 17.sp)
             Text("Customer: " + order.phone, color = Muted, fontSize = 12.sp)
+            HorizontalDivider(color = Line)
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(dateText(order.createdAt), color = Muted, fontSize = 11.sp)
-                Text(money(order.totalPaise), color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
+                Text(money(order.totalPaise), color = Navy, fontWeight = FontWeight.Bold, fontSize = 17.sp)
             }
             Text("Payment: " + order.paymentMethod.replace('_', ' ') + " · " + order.paymentStatus,
                 color = Muted, fontSize = 11.sp)
@@ -534,7 +553,12 @@ private fun OrderCard(order: VendorOrder, busy: Boolean, onAction: (VendorOrder,
 private fun StockScreen(stock: List<VendorStock>, busy: Boolean, onSave: (VendorStock) -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(15.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)) {
-        Text("Stock & availability", color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 24.sp)
+        Text("Inventory", color = Navy, fontWeight = FontWeight.Bold, fontSize = 26.sp)
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Metric("Products", stock.size.toString(), Modifier.weight(1f))
+            Metric("Low stock", stock.count { it.units <= it.lowAt }.toString(), Modifier.weight(1f))
+            Metric("Available", stock.count { it.available && it.catalogEnabled }.toString(), Modifier.weight(1f))
+        }
         Text("Prices remain controlled by Spencer's platform. Update only your available quantities.", color = Muted, fontSize = 12.sp)
         if (stock.isEmpty()) Text("No catalogue items yet.", color = Muted)
         stock.forEach { item ->
@@ -551,13 +575,14 @@ private fun StockEditor(label: String, initial: VendorStock, busy: Boolean, onSa
     Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(17.dp),
         border = androidx.compose.foundation.BorderStroke(1.dp, Line)) {
         Column(Modifier.fillMaxWidth().padding(15.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            Text(label, color = Navy, fontSize = 17.sp, fontWeight = FontWeight.Bold)
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(units, { units = it.filter(Char::isDigit).take(6) }, Modifier.weight(1f),
-                    label = { Text("Units") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
-                OutlinedTextField(low, { low = it.filter(Char::isDigit).take(6) }, Modifier.weight(1f),
-                    label = { Text("Low stock at") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(label, color = Navy, fontSize = 17.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                VendorStatus(if (!initial.catalogEnabled) "Disabled" else if (initial.units <= initial.lowAt) "Low stock" else "In stock", if (!initial.catalogEnabled) Muted else if (initial.units <= initial.lowAt) Red else Green)
             }
+            Text("Available units", color = Muted, fontSize = 12.sp)
+            VendorStockStepper(units, { units = it }, busy)
+            OutlinedTextField(low, { low = it.filter(Char::isDigit).take(6) }, Modifier.fillMaxWidth(),
+                label = { Text("Low stock threshold") }, singleLine = true, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), shape = RoundedCornerShape(12.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Available for orders", color = Ink, fontSize = 13.sp, modifier = Modifier.weight(1f))
                 Switch(available && initial.catalogEnabled, { available = it }, enabled = initial.catalogEnabled && !busy)
@@ -574,13 +599,41 @@ private fun StockEditor(label: String, initial: VendorStock, busy: Boolean, onSa
 }
 
 @Composable
+private fun VendorStatus(label: String, tint: Color) {
+    Surface(color = tint.copy(alpha = .09f), shape = RoundedCornerShape(8.dp)) {
+        Text(label.replaceFirstChar { it.uppercase() }, modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+            color = tint, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun VendorStockStepper(value: String, onChange: (String) -> Unit, busy: Boolean) {
+    val haptic = LocalHapticFeedback.current
+    val quantity = value.toIntOrNull() ?: 0
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FilledTonalIconButton(onClick = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onChange((quantity - 1).coerceAtLeast(0).toString()) },
+            enabled = !busy && quantity > 0, modifier = Modifier.size(48.dp)) {
+            Icon(Icons.Filled.Remove, "Decrease stock")
+        }
+        OutlinedTextField(value, { onChange(it.filter(Char::isDigit).take(6)) }, Modifier.weight(1f),
+            singleLine = true, enabled = !busy, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+            shape = RoundedCornerShape(12.dp))
+        FilledTonalIconButton(onClick = { haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove); onChange((quantity + 1).coerceAtMost(100000).toString()) },
+            enabled = !busy && quantity < 100000, modifier = Modifier.size(48.dp)) {
+            Icon(Icons.Filled.Add, "Increase stock")
+        }
+    }
+}
+
+@Composable
 private fun ShopScreen(vendor: VendorProfile, busy: Boolean, onSave: (Boolean, String, String) -> Unit) {
     var accepting by remember(vendor.accepting) { mutableStateOf(vendor.accepting) }
     var opens by remember(vendor.opensAt) { mutableStateOf(vendor.opensAt) }
     var closes by remember(vendor.closesAt) { mutableStateOf(vendor.closesAt) }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(15.dp),
         verticalArrangement = Arrangement.spacedBy(13.dp)) {
-        Text("Your shop", color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 24.sp)
+        Text("Shop settings", color = Navy, fontWeight = FontWeight.Bold, fontSize = 26.sp)
+        Text("Manage availability and operating hours", color = Muted, fontSize = 13.sp)
         Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(17.dp),
             border = androidx.compose.foundation.BorderStroke(1.dp, Line)) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(7.dp)) {
