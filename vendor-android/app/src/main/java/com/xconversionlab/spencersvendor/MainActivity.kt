@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.ReceiptLong
 import androidx.compose.material.icons.filled.Storefront
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -389,7 +390,13 @@ private fun VendorApp() {
 @Composable
 private fun VendorLogin(onSignedIn: (String) -> Unit) {
     val scope = rememberCoroutineScope()
-    var phone by remember { mutableStateOf("") }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val onboarding = remember { context.getSharedPreferences("vendor_onboarding", Context.MODE_PRIVATE) }
+    var mode by rememberSaveable { mutableStateOf(if (onboarding.getBoolean("submitted", false)) "pending" else "register") }
+    var shopName by rememberSaveable { mutableStateOf("") }
+    var shopAddress by rememberSaveable { mutableStateOf("") }
+    var pincodes by rememberSaveable { mutableStateOf("") }
+    var phone by rememberSaveable { mutableStateOf(onboarding.getString("phone", "").orEmpty()) }
     var otp by remember { mutableStateOf("") }
     var requested by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
@@ -405,12 +412,50 @@ private fun VendorLogin(onSignedIn: (String) -> Unit) {
         }
         Spacer(Modifier.height(20.dp))
         Text("SPENCER'S ENTERPRISES", color = Blue, fontSize = 11.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.8.sp)
-        Text("Partner sign in", color = Navy, fontSize = 30.sp, fontWeight = FontWeight.Bold)
+        Text(when (mode) { "register" -> "Become a partner"; "pending" -> "Application received"; else -> "Partner sign in" }, color = Navy, fontSize = 30.sp, fontWeight = FontWeight.Bold)
         Text("Manage your shop, fulfil orders and update inventory.", color = Muted, fontSize = 14.sp, lineHeight = 20.sp)
         Spacer(Modifier.height(22.dp))
         Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(22.dp),
             border = androidx.compose.foundation.BorderStroke(1.dp, Line)) {
             Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(11.dp)) {
+                if (mode == "register") {
+                    Text("Register your shop", color = Navy, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                    Text("Your details will be reviewed by Spencer's Super Admin before you can sign in.", color = Muted, fontSize = 13.sp)
+                    OutlinedTextField(shopName, { shopName = it.take(100) }, Modifier.fillMaxWidth(), label = { Text("Shop / business name") }, singleLine = true, enabled = !busy)
+                    OutlinedTextField(phone, { phone = it.filter(Char::isDigit).take(10) }, Modifier.fillMaxWidth(), label = { Text("10-digit mobile number") }, singleLine = true, enabled = !busy, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Phone))
+                    OutlinedTextField(shopAddress, { shopAddress = it.take(240) }, Modifier.fillMaxWidth(), label = { Text("Complete shop address") }, minLines = 2, enabled = !busy)
+                    OutlinedTextField(pincodes, { pincodes = it.filter { c -> c.isDigit() || c == ',' || c == ' ' }.take(160) }, Modifier.fillMaxWidth(), label = { Text("Service pincodes") }, supportingText = { Text("Separate multiple 6-digit pincodes with commas") }, enabled = !busy)
+                    val pins = pincodes.split(',', ' ').map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+                    val valid = shopName.trim().length >= 2 && phone.length == 10 && (phone.firstOrNull() ?: '0') in '6'..'9' && shopAddress.trim().length >= 5 && pins.isNotEmpty() && pins.size <= 20 && pins.all { it.length == 6 }
+                    Button(onClick = {
+                        scope.launch {
+                            busy = true; error = ""; message = ""
+                            try {
+                                val data = JSONObject().put("name", shopName.trim()).put("phone", phone)
+                                    .put("shopAddress", shopAddress.trim()).put("servicePincodes", JSONArray(pins))
+                                withContext(Dispatchers.IO) { api("/api/vendor/auth/register", "POST", data) }
+                                onboarding.edit().putBoolean("submitted", true).putString("phone", phone).apply()
+                                mode = "pending"
+                            } catch (e: Exception) { error = e.message ?: "Could not submit application." }
+                            finally { busy = false }
+                        }
+                    }, enabled = valid && !busy, modifier = Modifier.fillMaxWidth().height(52.dp)) {
+                        if (busy) CircularProgressIndicator(Modifier.size(18.dp), color = Color.White, strokeWidth = 2.dp)
+                        else Text("Submit registration", fontWeight = FontWeight.Bold)
+                    }
+                    if (error.isNotBlank()) Text(error, color = Red, fontSize = 13.sp)
+                    TextButton(onClick = { mode = "login"; error = ""; message = "" }, enabled = !busy) { Text("Already registered? Sign in") }
+                } else if (mode == "pending") {
+                    Surface(color = Color(0xFFEAF2FA), shape = RoundedCornerShape(12.dp)) {
+                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("Awaiting approval", color = Navy, fontSize = 20.sp, fontWeight = FontWeight.Bold)
+                            Text("Your application has been sent to Super Admin. Once approved, sign in with your registered mobile number.", color = Ink, fontSize = 14.sp, lineHeight = 20.sp)
+                            Text("+91 $phone", color = Blue, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                    Button(onClick = { mode = "login"; requested = false; otp = ""; error = "" }, modifier = Modifier.fillMaxWidth().height(52.dp)) { Text("Check access / sign in") }
+                    TextButton(onClick = { mode = "register"; phone = ""; error = "" }) { Text("Register a different shop") }
+                } else {
                 Text("Vendor sign in", color = Navy, fontSize = 18.sp, fontWeight = FontWeight.Bold)
                 OutlinedTextField(phone, { phone = it.filter(Char::isDigit).take(10) }, Modifier.fillMaxWidth(),
                     label = { Text("10-digit mobile number") }, singleLine = true,
@@ -436,6 +481,7 @@ private fun VendorLogin(onSignedIn: (String) -> Unit) {
                                     }
                                     val value = response.optString("token")
                                     if (value.isBlank()) throw IllegalStateException("Vendor session was not returned.")
+                                    onboarding.edit().putBoolean("submitted", true).putString("phone", phone).apply()
                                     onSignedIn(value)
                                 }
                             } catch (e: Exception) { error = e.message ?: "Could not sign in." }
@@ -452,6 +498,8 @@ private fun VendorLogin(onSignedIn: (String) -> Unit) {
                 if (requested) TextButton(onClick = { requested = false; otp = "" }) { Text("Change mobile number") }
                 if (message.isNotBlank()) Text(message, color = Green, fontSize = 12.sp)
                 if (error.isNotBlank()) Text(error, color = Red, fontSize = 12.sp)
+                TextButton(onClick = { mode = "register"; requested = false; otp = ""; error = ""; message = "" }, enabled = !busy) { Text("New vendor? Register your shop") }
+                }
             }
         }
         Spacer(Modifier.height(14.dp))

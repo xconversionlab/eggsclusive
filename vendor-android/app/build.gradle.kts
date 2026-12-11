@@ -10,12 +10,12 @@ android {
         applicationId = "com.xconversionlab.spencersvendor"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.0.1"
+        versionCode = 3
+        versionName = "1.0.2"
         val apiBaseUrl = (project.findProperty("API_BASE_URL") as String?)
             ?.takeIf { it.isNotBlank() }
             ?: System.getenv("API_BASE_URL")?.takeIf { it.isNotBlank() }
-            ?: "https://eggsclusive-preview.vercel.app"
+            ?: "https://spencersenterprises.in"
         buildConfigField("String", "API_BASE_URL", "\"$apiBaseUrl\"")
     }
     signingConfigs {

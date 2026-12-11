@@ -153,6 +153,37 @@ async function writeCoverageAuditLog(
   );
 }
 
+// Public applications can only create a pending account; never mutate an existing vendor.
+export async function registerVendor(body: unknown) {
+  requirePersistentDatabase();
+  if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false as const, status: 400, error: "Invalid application." };
+  const value = body as Record<string, unknown>;
+  const name = typeof value.name === "string" ? value.name.trim() : "";
+  const phone = normalizeIndianPhone(value.phone);
+  const address = typeof value.shopAddress === "string" ? value.shopAddress.trim() : "";
+  const rawPins = Array.isArray(value.servicePincodes) ? value.servicePincodes : [];
+  const pins = [...new Set(rawPins.filter((v): v is string => typeof v === "string" && /^\d{6}$/.test(v)))];
+  if (name.length < 2 || name.length > 100 || !phone || address.length < 5 || address.length > 240 || pins.length < 1 || pins.length > 20 || rawPins.length > 20 || rawPins.some(v => typeof v !== "string" || !/^\d{6}$/.test(v))) {
+    return { ok: false as const, status: 400, error: "Enter a shop name, valid mobile number, complete shop address and at least one six-digit service pincode." };
+  }
+  const sql = await getSql();
+  // One statement creates the application and all initial inventory rows atomically.
+  const rows = await sql.query<Row>(
+    `with application as (
+       insert into native_vendors(id,name,phone,status,service_pincodes,accepting_orders,shop_address,priority)
+       values($1,$2,$3,'pending',$4,false,$5,100)
+       on conflict(phone) do nothing returning id
+     ), inventory as (
+       insert into native_vendor_inventory(vendor_id,product_key,stock_units,low_stock_at,available)
+       select application.id,c.product_key,0,10,false from application cross join native_product_catalog c
+       on conflict(vendor_id,product_key) do nothing returning vendor_id
+     ) select id from application`,
+    ["VN-" + randomUUID(), name, phone, pins, address],
+  );
+  if (!rows.length) return { ok: false as const, status: 409, error: "An application or account already exists for this number. Use sign in to check access." };
+  return { ok: true as const, status: "pending", message: "Application submitted. Super Admin approval is required before signing in." };
+}
+
 export async function requestVendorOtp(phoneInput: unknown, requester: unknown) {
   requirePersistentDatabase();
   const phone = normalizeIndianPhone(phoneInput);
