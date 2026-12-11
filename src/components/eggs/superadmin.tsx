@@ -1509,10 +1509,10 @@ export function SuperAdminApp() {
           <>
             <div>
               <h2 className="text-2xl font-extrabold">Vendor network</h2>
-              <p className="mt-1 text-sm text-slate-500">Register partner shops, approve access and manage service coverage.</p>
+              <p className="mt-1 text-sm text-slate-500">Review applications from the Vendor app, approve access and manage service coverage.</p>
             </div>
             <Panel>
-              <h3 className="text-base font-extrabold">Add a vendor</h3>
+              <h3 className="text-base font-extrabold">Add a vendor manually</h3>
               <form onSubmit={createVendor} className="mt-3 grid gap-3 md:grid-cols-4">
                 <input
                   required
@@ -1542,8 +1542,9 @@ export function SuperAdminApp() {
               </form>
               <p className="mt-2 text-[10px] text-slate-500">New vendors are created as Pending and cannot accept customer orders until approved.</p>
             </Panel>
+            <div className="rounded-xl border border-sky-200 bg-sky-50 p-3 text-sm font-semibold text-sky-900">{vendors.filter((v) => v.status === "pending").length} vendor application(s) awaiting approval. Refresh to review new submissions.</div>
             <div className="grid gap-3 sm:grid-cols-2">
-              {visibleVendors.map((vendor) => (
+              {[...visibleVendors].sort((a, b) => Number(b.status === "pending") - Number(a.status === "pending")).map((vendor) => (
                 <Panel key={vendor.id}>
                   <div className="flex items-start justify-between gap-3">
                     <div>
@@ -1557,6 +1558,7 @@ export function SuperAdminApp() {
                   <p className="mt-3 text-xs text-slate-600">
                     Service pincodes: <strong>{vendor.servicePincodes.join(", ") || "Not set"}</strong>
                   </p>
+                  <p className="mt-1 text-xs text-slate-600">Shop address: <strong>{vendor.shopAddress || "Not provided"}</strong></p>
                   <p className="mt-1 text-xs text-slate-600">
                     Orders: <strong>{vendor.acceptingOrders ? "Accepting" : "Not accepting"}</strong> · {vendor.opensAt}–{vendor.closesAt} · Priority {vendor.priority}
                   </p>

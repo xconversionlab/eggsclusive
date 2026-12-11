@@ -6,6 +6,7 @@ import android.content.SharedPreferences
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -50,6 +51,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -74,13 +77,13 @@ import java.util.Date
 import java.util.Locale
 import java.util.TimeZone
 
-internal val Navy = Color(0xFF07172E)
-internal val Blue = Color(0xFF168DE5)
-internal val Paper = Color(0xFFF4F7FB)
+internal val Navy = Color(0xFF10243C)
+internal val Blue = Color(0xFF1265B3)
+internal val Paper = Color(0xFFF5F7FA)
 internal val Ink = Color(0xFF14243A)
-internal val Muted = Color(0xFF6B7A90)
-internal val Line = Color(0xFFDCE5F0)
-internal val PaleBlue = Color(0xFFEAF3FC)
+internal val Muted = Color(0xFF53657A)
+internal val Line = Color(0xFFE0E7EF)
+internal val PaleBlue = Color(0xFFEAF2FA)
 internal val Green = Color(0xFF16845A)
 private const val PRICE_PER_EGG_PAISE = 700
 private const val PREFS_NAME = "spencers_native_customer"
@@ -182,16 +185,15 @@ private data class WalletTransaction(
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = android.graphics.Color.rgb(244, 247, 251)
-        window.navigationBarColor = android.graphics.Color.WHITE
-        window.decorView.systemUiVisibility =
-            android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+        enableEdgeToEdge()
         setContent {
             MaterialTheme(colorScheme = lightColorScheme(
                 primary = Navy, onPrimary = Color.White, secondary = Blue,
                 background = Paper, surface = Color.White, onSurface = Ink,
                 onBackground = Ink, outline = Line,
-            )) { SpencersApp() }
+            ), shapes = Shapes(extraSmall = RoundedCornerShape(6.dp), small = RoundedCornerShape(10.dp), medium = RoundedCornerShape(14.dp), large = RoundedCornerShape(18.dp), extraLarge = RoundedCornerShape(24.dp))) {
+                Surface(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Top)), color = Paper) { SpencersApp() }
+            }
         }
     }
 }
@@ -630,7 +632,7 @@ private fun SpencersApp() {
         containerColor = Paper,
         snackbarHost = { SnackbarHost(snackbar) },
         bottomBar = {
-            NavigationBar(containerColor = Color.White, tonalElevation = 8.dp) {
+            NavigationBar(containerColor = Color.White, tonalElevation = 0.dp) {
                 val itemColors = NavigationBarItemDefaults.colors(
                     selectedIconColor = Blue,
                     selectedTextColor = Navy,
@@ -642,21 +644,21 @@ private fun SpencersApp() {
                     selected = tab == MainTab.Order,
                     onClick = { tab = MainTab.Order },
                     icon = { Icon(Icons.Filled.ShoppingBasket, null) },
-                    label = { Text("Order") },
+                    label = { Text("Shop", fontWeight = FontWeight.SemiBold) },
                     colors = itemColors,
                 )
                 NavigationBarItem(
                     selected = tab == MainTab.Status,
                     onClick = { tab = MainTab.Status },
                     icon = { Icon(Icons.Filled.History, null) },
-                    label = { Text("Status", maxLines = 1) },
+                    label = { Text("Orders", maxLines = 1, fontWeight = FontWeight.SemiBold) },
                     colors = itemColors,
                 )
                 NavigationBarItem(
                     selected = tab == MainTab.Profile,
                     onClick = { tab = MainTab.Profile },
                     icon = { Icon(Icons.Filled.Person, null) },
-                    label = { Text("Profile") },
+                    label = { Text("Account", fontWeight = FontWeight.SemiBold) },
                     colors = itemColors,
                 )
             }
@@ -771,50 +773,81 @@ private fun DynamicProductCard(
     quantity: Int,
     onQuantityChange: (Int) -> Unit,
 ) {
-    val lineTotal = quantity * product.unitPricePaise
+    if (!product.enabled) return
+    StoreProductCard(
+        name = product.productName,
+        description = product.packLabel,
+        price = money(product.unitPricePaise),
+        quantity = quantity,
+        maxQuantity = product.maxPerOrder,
+        onQuantityChange = onQuantityChange,
+        artwork = { Text(product.iconEmoji, fontSize = 34.sp) },
+    )
+}
+
+@Composable
+private fun StoreProductCard(
+    name: String,
+    description: String,
+    price: String,
+    quantity: Int,
+    maxQuantity: Int,
+    minQuantity: Int = 1,
+    onQuantityChange: (Int) -> Unit,
+    artwork: @Composable () -> Unit,
+) {
     Card(
-        colors = CardDefaults.cardColors(containerColor = if (product.enabled) Color.White else Color(0xFFF5F7FA)),
-        shape = RoundedCornerShape(21.dp),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
         modifier = Modifier.fillMaxWidth(),
-        border = androidx.compose.foundation.BorderStroke(1.dp, Line),
+        colors = CardDefaults.cardColors(containerColor = Color.White),
+        shape = RoundedCornerShape(18.dp),
+        border = androidx.compose.foundation.BorderStroke(1.dp, if (quantity > 0) Blue.copy(alpha = .45f) else Line),
     ) {
-        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                Box(Modifier.size(54.dp).clip(RoundedCornerShape(15.dp)).background(PaleBlue), contentAlignment = Alignment.Center) {
-                    Text(product.iconEmoji, fontSize = 29.sp)
-                }
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(product.productName, color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
-                    Text(
-                        if (product.enabled) "${product.packLabel} · ${money(product.unitPricePaise)}"
-                        else "Currently unavailable",
-                        color = if (product.enabled) Blue else Muted,
-                        fontWeight = if (product.enabled) FontWeight.Bold else FontWeight.Medium,
-                        fontSize = 11.sp,
-                    )
-                }
-                Column(horizontalAlignment = Alignment.End) {
-                    if (product.enabled) {
-                        Text(if (quantity > 0) money(lineTotal) else "Add +", color = Navy, fontWeight = FontWeight.ExtraBold)
-                    } else {
-                        Text("Unavailable", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                    }
-                }
+        Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Box(Modifier.size(76.dp).clip(RoundedCornerShape(14.dp)).background(Paper), contentAlignment = Alignment.Center) { artwork() }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                Text(name, color = Navy, fontWeight = FontWeight.Bold, fontSize = 16.sp, lineHeight = 20.sp)
+                Text(description, color = Muted, fontSize = 12.sp, lineHeight = 16.sp)
+                Text(price, color = Ink, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                QuantityStepper(name, quantity, minQuantity, maxQuantity, onQuantityChange)
             }
-            if (product.enabled) {
-                Divider(color = Line)
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Quantity", color = Navy, fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(13.dp)) {
-                        RoundAction(Icons.Filled.Remove, "Decrease ${product.productName} quantity", quantity > 0) {
-                            onQuantityChange(quantity - 1)
-                        }
-                        Text("$quantity", color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
-                        RoundAction(Icons.Filled.Add, "Increase ${product.productName} quantity", quantity < product.maxPerOrder) {
-                            onQuantityChange(quantity + 1)
-                        }
-                    }
+        }
+    }
+}
+
+@Composable
+private fun QuantityStepper(name: String, quantity: Int, minimum: Int, maximum: Int, onChange: (Int) -> Unit) {
+    val haptic = LocalHapticFeedback.current
+    val change: (Int) -> Unit = { next ->
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        onChange(next)
+    }
+    AnimatedContent(
+        targetState = quantity > 0,
+        transitionSpec = { fadeIn(tween(120)) togetherWith fadeOut(tween(90)) },
+        label = "quantity-control",
+    ) { selected ->
+        if (!selected) {
+            OutlinedButton(onClick = { change(minimum) }, enabled = maximum >= minimum,
+                modifier = Modifier.width(144.dp).height(48.dp),
+                shape = RoundedCornerShape(12.dp),
+                border = androidx.compose.foundation.BorderStroke(1.dp, Blue),
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = Blue),
+            ) {
+                Text("ADD", fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Icon(Icons.Filled.Add, "Add $name", modifier = Modifier.size(18.dp))
+            }
+        } else {
+            Row(Modifier.width(144.dp).height(48.dp).clip(RoundedCornerShape(12.dp)).background(Blue),
+                verticalAlignment = Alignment.CenterVertically) {
+                IconButton(onClick = { change(if (quantity <= minimum) 0 else quantity - 1) }, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Filled.Remove, "Decrease $name", tint = Color.White, modifier = Modifier.size(18.dp))
+                }
+                Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                    Text(quantity.toString(), color = Color.White, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                }
+                IconButton(onClick = { change(quantity + 1) }, enabled = quantity < maximum, modifier = Modifier.size(48.dp)) {
+                    Icon(Icons.Filled.Add, "Increase $name", tint = Color.White.copy(alpha = if (quantity < maximum) 1f else .4f), modifier = Modifier.size(18.dp))
                 }
             }
         }
@@ -845,14 +878,14 @@ private fun ConfiguredProductCard(
                     Text(emoji, fontSize = 26.sp)
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(title, color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
+                    Text(title, color = Navy, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                     if (enabled) {
                         Text("$packLabel · ${money(unitPricePaise)}", color = Blue, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     } else {
                         Text("Price and pack size will be announced soon", color = Muted, fontSize = 11.sp)
                     }
                 }
-                if (enabled) Text(if (quantity > 0) money(lineTotal) else "Add +", color = Navy, fontWeight = FontWeight.ExtraBold)
+                if (enabled) Text(if (quantity > 0) money(lineTotal) else "Add +", color = Navy, fontWeight = FontWeight.Bold)
                 else Text("Unavailable", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold)
             }
             if (enabled) {
@@ -861,7 +894,7 @@ private fun ConfiguredProductCard(
                     Text("Quantity", color = Navy, fontWeight = FontWeight.Bold, fontSize = 11.sp)
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(13.dp)) {
                         RoundAction(Icons.Filled.Remove, "Decrease $title quantity", quantity > 0) { onQuantityChange(quantity - 1) }
-                        Text("$quantity", color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
+                        Text("$quantity", color = Navy, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                         RoundAction(Icons.Filled.Add, "Increase $title quantity", quantity < 60) { onQuantityChange(quantity + 1) }
                     }
                 }
@@ -909,151 +942,67 @@ private fun OrderScreen(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).imePadding().padding(horizontal = 16.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        Card(
-            colors = CardDefaults.cardColors(containerColor = Navy),
-            shape = RoundedCornerShape(25.dp),
-            modifier = Modifier.fillMaxWidth(),
-        ) {
-            Row(
-                Modifier.fillMaxWidth().padding(18.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                    Text("SPENCERS ENTERPRISES", color = Color(0xFF8DCFFF), fontSize = 11.sp,
-                        fontWeight = FontWeight.ExtraBold, letterSpacing = 1.5.sp)
-                    Text("Deliver your Home Needs", color = Color.White, fontSize = 20.sp,
-                        fontWeight = FontWeight.ExtraBold, lineHeight = 25.sp)
-                }
-                BrandMark(62.dp, onDark = true, animate = true)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            BrandMark(48.dp)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Text("SPENCER'S ENTERPRISES", color = Blue, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+                Text("Daily essentials", color = Navy, fontSize = 25.sp, fontWeight = FontWeight.Bold)
             }
         }
-
-        Text("Products Available", color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
-        if (catalogProducts.none { it.enabled }) Text("No products currently available. Please check again shortly.", color = Muted)
-        if (eggProduct?.enabled == true) Card(
-            colors = CardDefaults.cardColors(containerColor = PaleBlue),
-            shape = RoundedCornerShape(22.dp),
-            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-            modifier = Modifier.fillMaxWidth(),
-            border = androidx.compose.foundation.BorderStroke(1.5.dp, Blue),
-        ) {
-            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Column(Modifier.width(88.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                        Box(Modifier.size(76.dp).clip(RoundedCornerShape(18.dp)).background(Color.White), contentAlignment = Alignment.Center) {
-                            Image(
-                                painter = painterResource(id = R.drawable.egg_icon),
-                                contentDescription = "Fresh egg",
-                                modifier = Modifier.size(62.dp),
-                                contentScale = ContentScale.Fit,
-                            )
-                        }
-                        Text(eggProduct?.productName ?: "Fresh Egg", color = Navy, fontWeight = FontWeight.Bold, fontSize = 10.sp)
-                    }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(eggProduct?.productName ?: "Fresh Egg", color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 19.sp)
-                        Text("${money(eggPrice)} per unit", color = Blue, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                    }
-                    Column(horizontalAlignment = Alignment.End) {
-                        Text(money(eggTotal), color = Navy, fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
-                        Text("Main item", color = Muted, fontSize = 9.sp)
-                    }
+        Surface(color = Navy, shape = RoundedCornerShape(16.dp), modifier = Modifier.fillMaxWidth()) {
+            Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.LocationOn, null, tint = Color.White, modifier = Modifier.size(24.dp))
+                Spacer(Modifier.width(10.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("DELIVER TO", color = Color(0xFFBBD8F3), fontSize = 10.sp, letterSpacing = 1.sp)
+                    Text(if (profile.isReady) profile.addressLabel.ifBlank { "Saved address" } else "Add delivery address", color = Color.White, fontSize = 16.sp, fontWeight = FontWeight.Bold)
                 }
-                Divider(color = Line)
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Text("Quantity", color = Navy, fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(13.dp),
-                    ) {
-                        EggQuantityAction(
-                            icon = Icons.Filled.Remove,
-                            description = "Decrease egg quantity",
-                            enabled = eggQuantity > 0,
-                            isIncrease = false,
-                        ) { onEggQuantityChange(if (eggQuantity <= 10) 0 else eggQuantity - 1) }
-                        AnimatedContent(
-                            targetState = eggQuantity,
-                            transitionSpec = {
-                                if (targetState > initialState) {
-                                    (slideInVertically { height -> height } + fadeIn()) togetherWith
-                                        (slideOutVertically { height -> -height } + fadeOut())
-                                } else {
-                                    (slideInVertically { height -> -height } + fadeIn()) togetherWith
-                                        (slideOutVertically { height -> height } + fadeOut())
-                                }
-                            },
-                            label = "egg-quantity-direction",
-                        ) { quantity ->
-                            Text("$quantity eggs", color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
-                        }
-                        EggQuantityAction(
-                            icon = Icons.Filled.Add,
-                            description = "Increase egg quantity",
-                            enabled = eggQuantity < minOf(360, eggProduct?.maxPerOrder ?: 0) && (eggQuantity > 0 || (eggProduct?.maxPerOrder ?: 0) >= 10),
-                            isIncrease = true,
-                        ) { onEggQuantityChange(if (eggQuantity == 0) 10 else eggQuantity + 1) }
-                    }
-                }
+                TextButton(onClick = onOpenProfile) { Text("Change", color = Color.White) }
             }
         }
-
-        if (waterProduct?.enabled == true) Card(
-            colors = CardDefaults.cardColors(containerColor = if (waterCanIncluded) PaleBlue else Color.White),
-            shape = RoundedCornerShape(21.dp),
-            elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
-            modifier = Modifier.fillMaxWidth(),
-            border = androidx.compose.foundation.BorderStroke(if (waterCanIncluded) 1.5.dp else 1.dp, if (waterCanIncluded) Blue else Line),
-        ) {
-            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Row(
-                    Modifier.fillMaxWidth().clickable(enabled = waterProduct?.enabled != false) { onWaterCanToggle(!waterCanIncluded) },
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Column(Modifier.width(70.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        WaterCanProductImage(Modifier.size(55.dp))
-                        Text("20L Water Can", color = Navy, fontWeight = FontWeight.Bold, fontSize = 9.sp)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text("Shop essentials", color = Navy, fontWeight = FontWeight.Bold, fontSize = 20.sp, modifier = Modifier.weight(1f))
+            Text("${catalogProducts.count { it.enabled }} available", color = Muted, fontSize = 12.sp)
+        }
+        if (catalogProducts.none { it.enabled }) EmptyState("🧺", "Catalogue unavailable", "Please check again shortly.")
+        if (eggProduct?.enabled == true) StoreProductCard(
+            name = eggProduct.productName,
+            description = "Minimum 10 eggs",
+            price = "${money(eggPrice)} / egg",
+            quantity = eggQuantity,
+            maxQuantity = minOf(360, eggProduct.maxPerOrder),
+            minQuantity = 10,
+            onQuantityChange = onEggQuantityChange,
+            artwork = { Image(painterResource(R.drawable.egg_icon), "Fresh eggs", Modifier.size(64.dp), contentScale = ContentScale.Fit) },
+        )
+        if (waterProduct?.enabled == true) {
+            StoreProductCard(
+                name = waterProduct.productName,
+                description = waterProduct.packLabel,
+                price = "${money(waterPrice)} / can",
+                quantity = if (waterCanIncluded) waterQuantity else 0,
+                maxQuantity = minOf(30, waterProduct.maxPerOrder),
+                onQuantityChange = { quantity ->
+                    when {
+                        quantity == 0 -> onWaterCanToggle(false)
+                        !waterCanIncluded -> onWaterCanToggle(true)
+                        else -> onWaterQuantityChange(quantity)
                     }
-                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        Text(waterProduct?.productName ?: "20L Water Can", color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
-                        Text("${waterProduct?.let { money(it.unitPricePaise) } ?: "₹30"} per can", color = Blue, fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                },
+                artwork = { WaterCanProductImage(Modifier.size(64.dp)) },
+            )
+            if (waterCanIncluded) Card(colors = CardDefaults.cardColors(containerColor = Color.White),
+                shape = RoundedCornerShape(16.dp), border = androidx.compose.foundation.BorderStroke(1.dp, Line)) {
+                Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Bottle exchange", color = Navy, fontSize = 15.sp, fontWeight = FontWeight.Bold)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Checkbox(checked = noEmptyBottles, onCheckedChange = onNoEmptyBottlesChange)
+                        Text("I don't have empty bottles to return", color = Ink, fontSize = 13.sp, modifier = Modifier.weight(1f))
                     }
-                    Column(horizontalAlignment = Alignment.End) {
-                        if (waterCanIncluded) {
-                            Text(money(waterTotal + bottleDeposit), color = Navy, fontSize = 16.sp, fontWeight = FontWeight.ExtraBold)
-                            Text("Added · Tap to remove", color = Muted, fontSize = 9.sp)
-                        } else {
-                            Text("Add +", color = Blue, fontSize = 13.sp, fontWeight = FontWeight.ExtraBold)
-                            Text("Tap to add", color = Muted, fontSize = 9.sp)
-                        }
-                    }
-                }
-                if (waterCanIncluded) {
-                    Divider(color = Line)
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("Quantity", color = Navy, fontWeight = FontWeight.Bold, fontSize = 11.sp)
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(13.dp)) {
-                        RoundAction(Icons.Filled.Remove, "Decrease water can quantity", waterQuantity > 1) { onWaterQuantityChange(waterQuantity - 1) }
-                        Text("$waterQuantity cans", color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
-                        RoundAction(Icons.Filled.Add, "Increase water can quantity", waterQuantity < minOf(30, waterProduct?.maxPerOrder ?: 0)) { onWaterQuantityChange(waterQuantity + 1) }
-                    }
-                }
-                Row(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(13.dp)).background(Color.White).padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Checkbox(checked = noEmptyBottles, onCheckedChange = onNoEmptyBottlesChange)
-                    Text("I don't have empty bottles to return", color = Ink, fontSize = 11.sp, lineHeight = 15.sp)
-                }
-                PriceRow("Water price", "${money(waterPrice)} × $waterQuantity can(s)", money(waterTotal))
-                PriceRow("Bottle price", "₹150 × ${if (noEmptyBottles) waterQuantity else 0} bottle(s)", money(bottleDeposit))
-                PriceRow("Floor delivery charge", "₹0 × 0 floors × $waterQuantity can(s)", money(floorCharge))
-                Text("Bottle deposit is added only when you cannot return empty bottles.", color = Muted, fontSize = 10.sp, lineHeight = 14.sp)
+                    PriceRow("Water price", "${money(waterPrice)} × $waterQuantity can(s)", money(waterTotal))
+                    if (bottleDeposit > 0) PriceRow("Bottle deposit", "₹150 per bottle", money(bottleDeposit))
+                    Text("A refundable deposit applies only when you cannot return empty bottles.", color = Muted, fontSize = 12.sp, lineHeight = 17.sp)
                 }
             }
         }
@@ -1078,7 +1027,7 @@ private fun OrderScreen(
                     Text("🤝", fontSize = 23.sp)
                 }
                 Column(Modifier.weight(1f).padding(start = 11.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text("Partner with us", color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                    Text("Partner with us", color = Navy, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                     Text("Interested in working with Spencer's Enterprises?", color = Muted, fontSize = 10.sp)
                 }
                 Icon(Icons.Filled.ArrowForward, null, tint = Blue)
@@ -1090,7 +1039,7 @@ private fun OrderScreen(
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Filled.LocationOn, null, tint = Blue)
-                    Text(profile.addressLabel, fontWeight = FontWeight.ExtraBold, color = Navy, modifier = Modifier.padding(start = 7.dp))
+                    Text(profile.addressLabel, fontWeight = FontWeight.Bold, color = Navy, modifier = Modifier.padding(start = 7.dp))
                     Spacer(Modifier.weight(1f))
                     TextButton(onClick = onOpenProfile) { Text("Change", color = Blue) }
                 }
@@ -1109,7 +1058,7 @@ private fun OrderScreen(
 
         Card(colors = CardDefaults.cardColors(containerColor = Navy), shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(17.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("ORDER SUMMARY", color = Color(0xFF8DCFFF), fontWeight = FontWeight.ExtraBold, fontSize = 10.sp, letterSpacing = 1.4.sp)
+                Text("Your basket", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 19.sp)
                 if (waterCanIncluded) ProductSummaryRow("Water Can × $waterQuantity", waterTotal)
                 extraProducts.filter { (additionalQuantities[it.productKey] ?: 0) > 0 }.forEach { product ->
                     val quantity = additionalQuantities[product.productKey] ?: 0
@@ -1117,15 +1066,15 @@ private fun OrderScreen(
                 }
                 if (eggQuantity > 0) ProductSummaryRow("${eggProduct?.productName ?: "Fresh Eggs"} × $eggQuantity", eggTotal)
                 if (waterCanIncluded && bottleDeposit > 0) ProductSummaryRow("Bottle deposit", bottleDeposit)
-                if (waterCanIncluded) ProductSummaryRow("Floor delivery charge", floorCharge)
+                if (waterCanIncluded && floorCharge > 0) ProductSummaryRow("Floor delivery charge", floorCharge)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Payment method", color = Color.White.copy(alpha = .78f), fontSize = 12.sp, modifier = Modifier.weight(1f))
                     Text("Cash on delivery", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                 }
                 Divider(color = Color.White.copy(alpha = .22f))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("Total", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp, modifier = Modifier.weight(1f))
-                    Text(money(total), color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 24.sp)
+                    Text("Total", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.weight(1f))
+                    Text(money(total), color = Color.White, fontWeight = FontWeight.Bold, fontSize = 24.sp)
                 }
             }
         }
@@ -1136,7 +1085,7 @@ private fun OrderScreen(
             shape = RoundedCornerShape(17.dp),
             colors = ButtonDefaults.buttonColors(containerColor = Navy),
         ) {
-            Text("Place order · " + money(total), fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+            Text(if (hasSelectedProducts) "Place order · " + money(total) else "Add items to continue", fontWeight = FontWeight.Bold, fontSize = 15.sp)
             Icon(Icons.Filled.ArrowForward, null, modifier = Modifier.padding(start = 9.dp))
         }
         Text("Pay the delivery partner in cash when your order arrives. No online payment is taken in this app.", color = Muted, fontSize = 10.sp, lineHeight = 15.sp)
@@ -1224,7 +1173,7 @@ private fun ActivityScreen(
                     Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
-                                Text(order.id, fontWeight = FontWeight.ExtraBold, color = Navy)
+                                Text(order.id, fontWeight = FontWeight.Bold, color = Navy)
                                 Text(formatDate(order.createdAt), color = Muted, fontSize = 10.sp)
                             }
                             Surface(
@@ -1253,7 +1202,7 @@ private fun ActivityScreen(
                                 order.additionalItems.forEach { line -> Text("${line.iconEmoji} ${line.productName} × ${line.quantity}", color = Ink, fontSize = 12.sp) }
                                 if (order.quantity > 0) Text("Fresh Egg × ${order.quantity}", color = Ink, fontSize = 12.sp)
                             }
-                            Text(money(order.totalPaise), color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 16.sp)
+                            Text(money(order.totalPaise), color = Navy, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                         }
                         Text(order.payment.ifBlank { "Cash on delivery" }, color = Muted, fontSize = 10.sp)
                         if ((order.productType == "water_can" || order.waterCanQuantity > 0) && order.bottleDepositPaise > 0) {
@@ -1286,8 +1235,8 @@ private fun ActivityScreen(
                             }
                             if (order.partnerName.isNotBlank()) {
                                 Divider(color = Line)
-                                Text("DELIVERY PARTNER", color = Blue, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.2.sp)
-                                Text(order.partnerName, color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 14.sp)
+                                Text("DELIVERY PARTNER", color = Blue, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+                                Text(order.partnerName, color = Navy, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                                 if (order.partnerPhone.isNotBlank()) {
                                     Text("Partner contact: +91 ${order.partnerPhone}", color = Muted, fontSize = 11.sp)
                                 }
@@ -1297,8 +1246,8 @@ private fun ActivityScreen(
                             if (order.deliveryOtp.isNotBlank() && stage in 0..3) {
                                 Card(colors = CardDefaults.cardColors(containerColor = PaleBlue), shape = RoundedCornerShape(14.dp)) {
                                     Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                                        Text("DELIVERY OTP", color = Blue, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.2.sp)
-                                        Text(order.deliveryOtp, color = Navy, fontSize = 22.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 3.sp)
+                                        Text("DELIVERY OTP", color = Blue, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+                                        Text(order.deliveryOtp, color = Navy, fontSize = 22.sp, fontWeight = FontWeight.Bold, letterSpacing = 3.sp)
                                         Text("Share this code with the delivery partner only when the order reaches you.", color = Muted, fontSize = 10.sp, lineHeight = 14.sp)
                                     }
                                 }
@@ -1316,13 +1265,13 @@ private fun ActivityScreen(
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Filled.Wallet, null, tint = Color(0xFF8DCFFF))
                         Text("SPENCERS WALLET", color = Color.White.copy(alpha = .72f), fontSize = 10.sp,
-                            fontWeight = FontWeight.ExtraBold, letterSpacing = 1.4.sp, modifier = Modifier.padding(start = 8.dp))
+                            fontWeight = FontWeight.Bold, letterSpacing = 1.4.sp, modifier = Modifier.padding(start = 8.dp))
                     }
-                    Text(money(walletBalance), color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.ExtraBold)
+                    Text(money(walletBalance), color = Color.White, fontSize = 32.sp, fontWeight = FontWeight.Bold)
                     Text("Available refund balance", color = Color.White.copy(alpha = .7f), fontSize = 12.sp)
                 }
             }
-            Text("Transactions", fontWeight = FontWeight.ExtraBold, color = Navy, fontSize = 17.sp)
+            Text("Transactions", fontWeight = FontWeight.Bold, color = Navy, fontSize = 17.sp)
             if (walletEntries.isEmpty()) {
                 EmptyState("💳", "No wallet activity", "Refunds for eligible cancelled orders will appear here.")
             } else walletEntries.forEach { entry ->
@@ -1337,7 +1286,7 @@ private fun ActivityScreen(
                         }
                         Column(horizontalAlignment = Alignment.End) {
                             Text((if (entry.amountPaise >= 0) "+" else "−") + money(kotlin.math.abs(entry.amountPaise)),
-                                color = if (entry.amountPaise >= 0) Green else Navy, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
+                                color = if (entry.amountPaise >= 0) Green else Navy, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                             Text("Bal. " + money(entry.balancePaise), color = Muted, fontSize = 10.sp)
                         }
                     }
@@ -1376,7 +1325,7 @@ private fun ProfileScreen(
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Filled.AccountCircle, null, tint = Blue, modifier = Modifier.size(27.dp))
-                    Text("Contact information", fontWeight = FontWeight.ExtraBold, color = Navy, modifier = Modifier.padding(start = 9.dp))
+                    Text("Contact information", fontWeight = FontWeight.Bold, color = Navy, modifier = Modifier.padding(start = 9.dp))
                 }
                 AppTextField("Full name", profile.name, { onProfileChange(profile.copy(name = it)) })
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -1409,11 +1358,11 @@ private fun ProfileScreen(
                 ) {
                     Row(Modifier.fillMaxWidth().padding(13.dp), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(address.label, color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 13.sp)
+                            Text(address.label, color = Navy, fontWeight = FontWeight.Bold, fontSize = 13.sp)
                             Text(address.displayAddress, color = Muted, fontSize = 10.sp, lineHeight = 15.sp)
                         }
                         if (selected) {
-                            Text("Selected", color = Blue, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                            Text("Selected", color = Blue, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                         } else TextButton(onClick = { onSave(profile.withAddress(address)) }) { Text("Use", color = Blue) }
                     }
                 }
@@ -1440,7 +1389,7 @@ private fun ProfileScreen(
         if (profile.address.isNotBlank()) {
             Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(18.dp), modifier = Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(15.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Selected address · ${profile.addressLabel}", color = Navy, fontWeight = FontWeight.ExtraBold)
+                    Text("Selected address · ${profile.addressLabel}", color = Navy, fontWeight = FontWeight.Bold)
                     Text(profile.address, color = Muted, fontSize = 12.sp, lineHeight = 18.sp)
                     OutlinedButton(onClick = onOpenMap, modifier = Modifier.fillMaxWidth()) {
                         Icon(Icons.Filled.LocationOn, null, tint = Blue)
@@ -1452,7 +1401,7 @@ private fun ProfileScreen(
 
         Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(22.dp), modifier = Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text("Complaint / Support", color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 15.sp)
+                Text("Complaint / Support", color = Navy, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                 Text("Describe your issue and submit it to the Spencer’s Enterprises support desk.", color = Muted, fontSize = 11.sp, lineHeight = 16.sp)
                 OutlinedTextField(
                     value = complaint,
@@ -1497,7 +1446,7 @@ private fun ProfileScreen(
                         Modifier.fillMaxWidth().padding(horizontal = 20.dp, vertical = 18.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Text("Add a saved address", color = Navy, fontSize = 19.sp, fontWeight = FontWeight.ExtraBold)
+                        Text("Add a saved address", color = Navy, fontSize = 19.sp, fontWeight = FontWeight.Bold)
                         Text(
                             "Enter the delivery details and choose how to label this address.",
                             color = Muted,
@@ -1510,7 +1459,7 @@ private fun ProfileScreen(
                         Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Text("DELIVERY DETAILS", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.1.sp)
+                        Text("DELIVERY DETAILS", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.1.sp)
                         AppTextField("Door / flat number", newDoor, { newDoor = it })
                         AppTextField("Street / road", newStreet, { newStreet = it })
                         AppTextField("Area / locality", newArea, { newArea = it })
@@ -1518,7 +1467,7 @@ private fun ProfileScreen(
                         AppTextField("City", newCity, { newCity = it })
                         AppTextField("6-digit pincode", newPincode, { newPincode = it.filter(Char::isDigit).take(6) }, KeyboardType.Number)
                         Divider(color = Line)
-                        Text("ADDRESS TYPE", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.1.sp)
+                        Text("ADDRESS TYPE", color = Muted, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.1.sp)
                         AddressTypeSelector(
                             selected = selectedAddressType,
                             onSelected = { type ->
@@ -1600,11 +1549,11 @@ private fun LoginScreen(
         Image(
             painter = painterResource(id = R.drawable.spencers_logo),
             contentDescription = "Spencers Enterprises",
-            modifier = Modifier.width(240.dp).height(190.dp),
+            modifier = Modifier.width(200.dp).height(120.dp),
             contentScale = ContentScale.Fit,
         )
-        Text("Spencers Enterprises", color = Navy, fontSize = 27.sp, fontWeight = FontWeight.ExtraBold)
-        Text("Spencer’s Enterprises · Enter your mobile number for a secure SMS OTP.", color = Muted, fontSize = 12.sp)
+        Text("Welcome to Spencer’s", color = Navy, fontSize = 27.sp, fontWeight = FontWeight.Bold)
+        Text("Sign in with your mobile number to shop.", color = Muted, fontSize = 14.sp)
         Spacer(Modifier.height(18.dp))
         AppTextField("Your name", name, { name = it })
         Spacer(Modifier.height(9.dp))
@@ -1676,8 +1625,8 @@ private fun LoginScreen(
 private fun BrandHeader(kicker: String, title: String, subtitle: String) {
     Row(verticalAlignment = Alignment.CenterVertically) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(kicker, color = Blue, fontWeight = FontWeight.ExtraBold, letterSpacing = 1.3.sp, fontSize = 9.sp)
-            Text(title, color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 24.sp, lineHeight = 29.sp)
+            Text(kicker, color = Blue, fontWeight = FontWeight.Bold, letterSpacing = 1.3.sp, fontSize = 9.sp)
+            Text(title, color = Navy, fontWeight = FontWeight.Bold, fontSize = 24.sp, lineHeight = 29.sp)
             Text(subtitle, color = Muted, fontSize = 11.sp)
         }
         BrandMark(46.dp, animate = true)
@@ -1686,16 +1635,10 @@ private fun BrandHeader(kicker: String, title: String, subtitle: String) {
 
 @Composable
 private fun BrandMark(size: Dp, onDark: Boolean = false, animate: Boolean = false) {
-    val transition = androidx.compose.animation.core.rememberInfiniteTransition(label = "spencers-original-logo")
-    val angle by transition.animateFloat(-3.5f, 3.5f,
-        animationSpec = androidx.compose.animation.core.infiniteRepeatable(
-            androidx.compose.animation.core.tween(1900, easing = androidx.compose.animation.core.FastOutSlowInEasing),
-            repeatMode = androidx.compose.animation.core.RepeatMode.Reverse,
-        ), label = "logo-tilt")
     Image(
         painter = painterResource(id = R.drawable.spencers_mark),
         contentDescription = "Spencer's Enterprises original logo",
-        modifier = Modifier.size(size).graphicsLayer { rotationZ = if (animate) angle else 0f }
+        modifier = Modifier.size(size)
             .clip(RoundedCornerShape(size * .24f)),
         contentScale = ContentScale.Fit,
     )
@@ -1704,7 +1647,7 @@ private fun BrandMark(size: Dp, onDark: Boolean = false, animate: Boolean = fals
 @Composable
 private fun SectionHeading(title: String, subtitle: String) {
     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-        Text(title, color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 17.sp)
+        Text(title, color = Navy, fontWeight = FontWeight.Bold, fontSize = 17.sp)
         Text(subtitle, color = Muted, fontSize = 11.sp)
     }
 }
@@ -1717,39 +1660,13 @@ private fun EggQuantityAction(
     isIncrease: Boolean,
     onClick: () -> Unit,
 ) {
-    val scale = remember { Animatable(1f) }
-    val scope = rememberCoroutineScope()
-    Surface(
-        modifier = Modifier
-            .size(48.dp)
-            .graphicsLayer { scaleX = scale.value; scaleY = scale.value }
-            .clickable(enabled = enabled) {
-                onClick()
-                scope.launch {
-                    scale.snapTo(1f)
-                    scale.animateTo(
-                        targetValue = if (isIncrease) 1.13f else 0.87f,
-                        animationSpec = tween(durationMillis = 95, easing = FastOutSlowInEasing),
-                    )
-                    scale.animateTo(
-                        targetValue = 1f,
-                        animationSpec = spring(dampingRatio = 0.55f, stiffness = 520f),
-                    )
-                }
-            },
-        color = if (enabled) Navy else Line,
-        shape = CircleShape,
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(icon, description, tint = if (enabled) Color.White else Muted)
-        }
-    }
+    RoundAction(icon, description, enabled, onClick)
 }
 
 @Composable
 private fun RoundAction(icon: androidx.compose.ui.graphics.vector.ImageVector, description: String, enabled: Boolean = true, onClick: () -> Unit) {
-    Surface(Modifier.size(43.dp).clip(CircleShape).clickable(enabled = enabled, onClick = onClick),
-        color = if (enabled) Navy else Line, shape = CircleShape) {
+    Surface(Modifier.size(48.dp).clip(RoundedCornerShape(12.dp)).clickable(enabled = enabled, onClick = onClick),
+        color = if (enabled) Blue else Line, shape = RoundedCornerShape(12.dp)) {
         Box(contentAlignment = Alignment.Center) { Icon(icon, description, tint = if (enabled) Color.White else Muted) }
     }
 }
@@ -1785,7 +1702,7 @@ private fun EmptyState(emoji: String, title: String, body: String) {
     Card(colors = CardDefaults.cardColors(containerColor = Color.White), shape = RoundedCornerShape(21.dp), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.fillMaxWidth().padding(23.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(emoji, fontSize = 29.sp)
-            Text(title, color = Navy, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold)
+            Text(title, color = Navy, fontSize = 15.sp, fontWeight = FontWeight.Bold)
             Text(body, color = Muted, fontSize = 11.sp, lineHeight = 17.sp)
         }
     }

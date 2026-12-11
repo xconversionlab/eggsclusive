@@ -71,12 +71,21 @@ jobs:
         env:
           API_BASE_URL: https://spencersenterprises.in
         run: gradle --no-daemon --stacktrace assembleDebug
-      - name: Verify APK
-        run: test -s native-android/app/build/outputs/apk/debug/app-debug.apk
+      - name: Verify APKs
+        run: |
+          test -s native-android/app/build/outputs/apk/debug/app-debug.apk
+          test -s vendor-android/app/build/outputs/apk/debug/app-debug.apk
       - name: Upload debug APK
         uses: actions/upload-artifact@v4
         with:
           name: Spencer-Customer-Dynamic-Catalogue-Debug
           path: native-android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 7
+      - name: Upload vendor debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Spencer-Vendor-Visual-Review-Debug
+          path: vendor-android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 7

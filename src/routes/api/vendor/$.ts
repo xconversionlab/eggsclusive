@@ -9,6 +9,7 @@ import {
   listVendorOrders,
   logoutVendor,
   requestVendorOtp,
+  registerVendor,
   submitVendorCoverageRequest,
   updateVendorLocation,
   updateVendorOrderStatus,
@@ -65,6 +66,10 @@ export const Route = createFileRoute("/api/vendor/$")({
           return apiJson({ ok: false, error: "Invalid JSON request." }, 400);
         }
         try {
+          if (pathname === "/api/vendor/auth/register") {
+            const result = await registerVendor(body);
+            return result.ok ? apiJson(result, 201) : apiJson({ ok: false, error: result.error }, result.status);
+          }
           if (pathname === "/api/vendor/auth/request-otp") {
             const requester = request.headers.get("x-forwarded-for")?.split(",")[0]?.trim()
               ?? request.headers.get("x-real-ip") ?? "vendor-android";
