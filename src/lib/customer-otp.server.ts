@@ -93,7 +93,7 @@ async function sendDiotpOtp(phone: string, idempotencyKey: string): Promise<Diot
     return {
       ok: false,
       status: 503,
-      error: "Unsupported SMS_PROVIDER configuration. Set SMS_PROVIDER=diotp.",
+      error: "SMS service is temporarily unavailable. Please contact Spencer's support.",
     };
   }
   const config = getDiotpConfig();
@@ -101,7 +101,7 @@ async function sendDiotpOtp(phone: string, idempotencyKey: string): Promise<Diot
     return {
       ok: false,
       status: 503,
-      error: "DiOTP is not configured. Set DIOTP_API_KEY on the server.",
+      error: "SMS service is temporarily unavailable. Please contact Spencer's support.",
     };
   }
 
@@ -146,11 +146,23 @@ async function sendDiotpOtp(phone: string, idempotencyKey: string): Promise<Diot
       httpStatus: response.status,
       errorCode: providerCode || null,
     });
+    if (providerCode === "trial_restricted") {
+      return { ok: false, status: 503, error: "SMS login is temporarily limited to the registered test number. Please contact Spencer's support." };
+    }
+    if (providerCode === "account_suspended") {
+      return { ok: false, status: 503, error: "SMS login is temporarily unavailable. Please contact Spencer's support." };
+    }
+    if (providerCode === "trial_used_up") {
+      return { ok: false, status: 503, error: "SMS test allowance is exhausted. Please contact Spencer's support." };
+    }
+    if (providerCode === "test_limit") {
+      return { ok: false, status: 429, error: "SMS test limit reached. Please try again later." };
+    }
     if (response.status === 401 || response.status === 403 || providerCode === "unauthorized") {
       return {
         ok: false,
         status: 503,
-        error: "DiOTP authentication was rejected. Check DIOTP_API_KEY configuration.",
+        error: "SMS authentication is temporarily unavailable. Please contact Spencer's support.",
       };
     }
     if (
@@ -210,7 +222,7 @@ async function verifyDiotpOtp(requestId: string, code: string): Promise<DiotpVer
       ok: false,
       outcome: "config_error",
       status: 503,
-      error: "Unsupported SMS_PROVIDER configuration. Set SMS_PROVIDER=diotp.",
+      error: "SMS service is temporarily unavailable. Please contact Spencer's support.",
     };
   }
   const config = getDiotpConfig();
@@ -219,7 +231,7 @@ async function verifyDiotpOtp(requestId: string, code: string): Promise<DiotpVer
       ok: false,
       outcome: "config_error",
       status: 503,
-      error: "DiOTP is not configured. Set DIOTP_API_KEY on the server.",
+      error: "SMS service is temporarily unavailable. Please contact Spencer's support.",
     };
   }
 
@@ -273,7 +285,7 @@ async function verifyDiotpOtp(requestId: string, code: string): Promise<DiotpVer
       ok: false,
       outcome: "config_error",
       status: 503,
-      error: "DiOTP authentication was rejected. Check DIOTP_API_KEY configuration.",
+      error: "SMS authentication is temporarily unavailable. Please contact Spencer's support.",
     };
   }
   if (response.status === 429 || providerCode === "too_many_attempts") {

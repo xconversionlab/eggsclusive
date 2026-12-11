@@ -180,6 +180,31 @@ test("database migrations apply cleanly and enforce minimum 10-egg, vendor, and 
   assert.ok(catalog.every((item) => item.sort_order >= 0 && item.max_per_order >= 1));
 });
 
+test("vendor registration stays pending, initializes disabled stock and rejects duplicate applications", async () => {
+  const sql = await dbMod.getSql();
+  const phone = "9876543198";
+  const application = { name: "Registration regression shop", phone, shopAddress: "10 Test Street, Coimbatore", servicePincodes: ["641001", "641002"], status: "approved", acceptingOrders: true };
+  const result = await vendorMod.registerVendorWithSql(sql, application);
+  assert.equal(result.ok, true);
+  if (!result.ok) throw new Error("Expected registration to succeed");
+  assert.equal(result.status, "pending");
+  const rows = await sql.query<{id:string;status:string;accepting_orders:boolean;name:string}>("select id,status,accepting_orders,name from native_vendors where phone=$1", ["+91"+phone]);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].status, "pending");
+  assert.equal(rows[0].accepting_orders, false);
+  const inventory = await sql.query<{stock_units:number;available:boolean}>("select stock_units,available from native_vendor_inventory where vendor_id=$1", [rows[0].id]);
+  const catalog = await sql.query("select product_key from native_product_catalog");
+  assert.equal(inventory.length, catalog.length);
+  assert.ok(inventory.every(item => item.stock_units === 0 && !item.available));
+  const duplicate = await vendorMod.registerVendorWithSql(sql, {...application, name:"Untrusted replacement"});
+  assert.equal(duplicate.ok, false);
+  const unchanged = await sql.query<{name:string}>("select name from native_vendors where id=$1", [rows[0].id]);
+  assert.equal(unchanged[0].name, application.name);
+  const invalid = await vendorMod.registerVendorWithSql(sql, {...application, phone:"12345"});
+  assert.equal(invalid.ok, false);
+  await sql.query("delete from native_vendors where id=$1", [rows[0].id]);
+});
+
 test("customer phone normalization and fail-closed persistence guard work as expected", async () => {
   assert.equal(otpMod.normalizeIndianPhone("9840123456"), "+919840123456");
   assert.equal(otpMod.normalizeIndianPhone("+91 98401 23456"), "+919840123456");
@@ -206,6 +231,39 @@ test("customer phone normalization and fail-closed persistence guard work as exp
       ),
     /persistent_database_not_configured/,
   );
+});
+
+test("DiOTP trial restrictions and authentication failures do not create OTP challenges", async () => {
+  const sql = await dbMod.getSql();
+  setEnv({
+    NATIVE_AUTH_SECRET: "spencers-test-secret-key-minimum-32-chars",
+    SMS_PROVIDER: "diotp",
+    DIOTP_API_KEY: "test_diotp_key_123",
+  });
+  const phone = "+919840556699";
+  const originalFetch = globalThis.fetch;
+  try {
+    for (const scenario of [
+      { code: "trial_restricted", status: 403, message: /registered test number/i },
+      { code: "trial_used_up", status: 402, message: /test allowance is exhausted/i },
+      { code: "account_suspended", status: 403, message: /temporarily unavailable/i },
+      { code: "unauthorized", status: 401, message: /authentication is temporarily unavailable/i },
+      { code: "test_limit", status: 429, message: /test limit reached/i },
+    ]) {
+      globalThis.fetch = (async () => new Response(JSON.stringify({ error: { code: scenario.code } }), {
+        status: scenario.status, headers: { "content-type": "application/json" },
+      })) as typeof fetch;
+      const result = await otpMod.requestCustomerOtpWithSql(sql, phone, "trial-error-test");
+      assert.equal(result.ok, false);
+      if (result.ok) throw new Error("Rejected delivery must not succeed");
+      assert.match(result.error, scenario.message);
+      assert.equal(result.error.includes("DIOTP_API_KEY"), false);
+      const challenges = await sql.query("select id from native_otp_challenges where phone=$1", [phone]);
+      assert.equal(challenges.length, 0);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });
 
 test("DiOTP login flow enforces delivery verification, request_id storage, rate limits, expiry, sessions, and Android Bearer auth", async () => {

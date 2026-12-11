@@ -156,6 +156,10 @@ async function writeCoverageAuditLog(
 // Public applications can only create a pending account; never mutate an existing vendor.
 export async function registerVendor(body: unknown) {
   requirePersistentDatabase();
+  return registerVendorWithSql(await getSql(), body);
+}
+
+export async function registerVendorWithSql(sql: Sql, body: unknown) {
   if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false as const, status: 400, error: "Invalid application." };
   const value = body as Record<string, unknown>;
   const name = typeof value.name === "string" ? value.name.trim() : "";
@@ -166,7 +170,6 @@ export async function registerVendor(body: unknown) {
   if (name.length < 2 || name.length > 100 || !phone || address.length < 5 || address.length > 240 || pins.length < 1 || pins.length > 20 || rawPins.length > 20 || rawPins.some(v => typeof v !== "string" || !/^\d{6}$/.test(v))) {
     return { ok: false as const, status: 400, error: "Enter a shop name, valid mobile number, complete shop address and at least one six-digit service pincode." };
   }
-  const sql = await getSql();
   // One statement creates the application and all initial inventory rows atomically.
   const rows = await sql.query<Row>(
     `with application as (
