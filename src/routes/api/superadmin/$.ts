@@ -1,5 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { apiJson } from "@/lib/native-api.server";
+import { superAdminAuthStatus, superAdminAuthAction } from "@/lib/superadmin-auth.server";
 import {
   getSuperAdminDashboard,
   listSuperAdminVendors,
@@ -41,6 +42,7 @@ export const Route = createFileRoute("/api/superadmin/$")({
       GET: async ({ request }) => {
         const pathname = new URL(request.url).pathname;
         try {
+          if (pathname === "/api/superadmin/auth/status") return await superAdminAuthStatus(request);
           const handlers: Record<string, (request: Request) => Promise<any>> = {
             "/api/superadmin/dashboard": getSuperAdminDashboard,
             "/api/superadmin/vendors": listSuperAdminVendors,
@@ -67,6 +69,7 @@ export const Route = createFileRoute("/api/superadmin/$")({
           return apiJson({ ok: false, error: "Invalid JSON request." }, 400);
         }
         try {
+          if (pathname.startsWith("/api/superadmin/auth/")) return await superAdminAuthAction(request, pathname.slice("/api/superadmin/auth/".length), body);
           if (pathname === "/api/superadmin/vendors") {
             const result = await createSuperAdminVendor(request, body);
             return result.ok ? apiJson(result, 201) : apiJson({ ok: false, error: result.error }, result.status);
@@ -167,7 +170,7 @@ export const Route = createFileRoute("/api/superadmin/$")({
         headers: {
           "Access-Control-Allow-Origin": "*",
           "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-          "Access-Control-Allow-Headers": "Content-Type, X-Native-Superadmin-Key",
+          "Access-Control-Allow-Headers": "Content-Type",
           "Access-Control-Max-Age": "86400",
         },
       }),

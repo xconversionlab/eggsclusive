@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from "react";
 import {
   Activity,
   AlertCircle,
@@ -213,13 +213,12 @@ const EMPTY_STATS: Stats = {
   openComplaints: 0,
 };
 
-async function api<T>(key: string, path: string, init: RequestInit = {}): Promise<T> {
+async function api<T>(_key: string, path: string, init: RequestInit = {}): Promise<T> {
   const response = await fetch(API + path, {
     ...init,
     cache: "no-store",
     headers: {
       "content-type": "application/json",
-      "x-native-superadmin-key": key,
       ...(init.headers as Record<string, string> | undefined),
     },
   });
@@ -294,6 +293,10 @@ function ActionButton({ children, onClick, disabled, tone = "dark", type = "butt
 
 export function SuperAdminApp() {
   const [secretInput, setSecretInput] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [authMode, setAuthMode] = useState<"loading" | "login" | "setup" | "recover">("loading");
+  const [recoveryAvailable, setRecoveryAvailable] = useState(false);
   const [secret, setSecret] = useState("");
   const [connected, setConnected] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -402,14 +405,49 @@ export function SuperAdminApp() {
     setPriorityDraft(Object.fromEntries(coverageData.vendors.map((v) => [v.id, String(v.priority)])));
   }
 
+  useEffect(() => {
+    void (async () => {
+      try {
+        const status = await api<{ setupRequired: boolean; recoveryAvailable: boolean; authenticated: boolean }>("", "/auth/status");
+        setAuthMode(status.setupRequired ? "setup" : "login");
+        setRecoveryAvailable(status.recoveryAvailable);
+        if (status.authenticated) await loadAll("session");
+      } catch (value) {
+        setError(value instanceof Error ? value.message : "Unable to check access. Refresh to retry.");
+      }
+    })();
+  }, []);
+
   async function connect(event: FormEvent) {
     event.preventDefault();
-    const key = secretInput.trim();
-    if (!key) {
-      setError("Enter the Super Admin access key.");
-      return;
+    setBusy(true);
+    setError("");
+    try {
+      await api("", "/auth/" + authMode, { method: "POST", body: JSON.stringify({ email, password, setupKey: secretInput }) });
+      setSecretInput("");
+      setPassword("");
+      setAuthMode("login");
+      setRecoveryAvailable(false);
+      await loadAll("session");
+    } catch (value) {
+      setError(value instanceof Error ? value.message : "Sign in failed.");
+    } finally {
+      setBusy(false);
     }
-    await loadAll(key);
+  }
+
+  async function logout() {
+    try {
+      await api("", "/auth/logout", { method: "POST", body: "{}" });
+      setConnected(false);
+      setSecret("");
+      setSecretInput("");
+      setPassword("");
+      setNotice("");
+      setError("");
+    } catch (value) {
+      setError(value instanceof Error ? value.message : "Could not sign out. Try again.");
+    }
   }
 
   async function refresh() {
@@ -807,21 +845,17 @@ export function SuperAdminApp() {
             <p className="text-xs font-bold uppercase tracking-[.18em] text-sky-300">Restricted access</p>
             <h1 className="mt-2 text-3xl font-extrabold tracking-tight">Super Admin</h1>
             <p className="mt-2 text-sm leading-6 text-slate-400">
-              Connect with the server-side Super Admin access key. The key stays in memory only and is not written to browser storage.
+              {authMode === "setup" ? "Use the existing setup key once to create your owner account." : authMode === "recover" ? "Enter the new recovery key and choose a new password." : "Sign in with your registered email and password."}
             </p>
             <form className="mt-6 space-y-3" onSubmit={connect}>
-              <label htmlFor="superadmin-key" className="block text-xs font-bold text-slate-300">
-                Access key
-              </label>
-              <input
-                id="superadmin-key"
-                type="password"
-                autoComplete="off"
-                value={secretInput}
-                onChange={(event) => setSecretInput(event.target.value)}
-                placeholder="Enter Super Admin key"
-                className="min-h-12 w-full rounded-xl border border-white/15 bg-[#0b1d33] px-4 text-sm text-white outline-none focus:border-sky-400"
-              />
+              <label htmlFor="superadmin-email" className="block text-xs font-bold text-slate-300">Email address</label>
+              <input id="superadmin-email" type="email" autoComplete="username" required value={email} onChange={event => setEmail(event.target.value)} className="min-h-12 w-full rounded-xl border border-white/15 bg-[#0b1d33] px-4 text-sm text-white outline-none focus:border-sky-400" />
+              <label htmlFor="superadmin-password" className="block text-xs font-bold text-slate-300">Password</label>
+              <input id="superadmin-password" type="password" minLength={12} maxLength={128} required autoComplete={authMode === "login" ? "current-password" : "new-password"} value={password} onChange={event => setPassword(event.target.value)} className="min-h-12 w-full rounded-xl border border-white/15 bg-[#0b1d33] px-4 text-sm text-white outline-none focus:border-sky-400" />
+              {authMode === "setup" || authMode === "recover" ? <>
+                <label htmlFor="superadmin-key" className="block text-xs font-bold text-slate-300">{authMode === "setup" ? "One-time setup key" : "Recovery key"}</label>
+                <input id="superadmin-key" type="password" autoComplete="off" required value={secretInput} onChange={event => setSecretInput(event.target.value)} className="min-h-12 w-full rounded-xl border border-white/15 bg-[#0b1d33] px-4 text-sm text-white outline-none focus:border-sky-400" />
+              </> : null}
               {error ? (
                 <p role="alert" className="rounded-xl border border-rose-400/20 bg-rose-400/10 p-3 text-sm text-rose-200">
                   {error}
@@ -829,13 +863,15 @@ export function SuperAdminApp() {
               ) : null}
               <button
                 type="submit"
-                disabled={busy || !secretInput.trim()}
+                disabled={busy || authMode === "loading" || !email.trim() || password.length < 12 || (authMode !== "login" && !secretInput.trim())}
                 className="flex min-h-12 w-full items-center justify-center gap-2 rounded-xl bg-sky-500 px-4 text-sm font-extrabold text-[#071426] disabled:opacity-50"
               >
                 {busy ? <RefreshCw size={16} className="animate-spin" /> : <ShieldCheck size={17} />}
-                {busy ? "Verifying access…" : "Unlock control centre"}
+                {busy ? "Verifying access…" : authMode === "loading" ? "Checking access…" : authMode === "setup" ? "Create owner account" : authMode === "recover" ? "Reset password" : "Sign in"}
               </button>
             </form>
+            {recoveryAvailable && authMode === "login" ? <button type="button" onClick={() => setAuthMode("recover")} className="mt-4 text-sm text-sky-300">Recover account</button> : null}
+            {authMode === "recover" ? <button type="button" onClick={() => setAuthMode("login")} className="mt-4 text-sm text-sky-300">Back to sign in</button> : null}
             <p className="mt-5 flex items-center gap-2 text-[11px] text-slate-500">
               <KeyRound size={13} /> Access is verified by the server on every request.
             </p>
@@ -869,15 +905,9 @@ export function SuperAdminApp() {
               </ActionButton>
               <ActionButton
                 tone="line"
-                onClick={() => {
-                  setConnected(false);
-                  setSecret("");
-                  setSecretInput("");
-                  setNotice("");
-                  setError("");
-                }}
+                onClick={() => void logout()}
               >
-                <LogOut size={14} /> Lock
+                <LogOut size={14} /> Sign out
               </ActionButton>
             </div>
           </div>
