@@ -1,6 +1,6 @@
-import { randomBytes, randomUUID, timingSafeEqual } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { getSql, dbSource, type Sql } from "./db";
-import { getSuperAdminApiKey } from "./config.server";
+import { isSuperAdminRequest } from "./superadmin-auth.server";
 import { requestPhoneOtp, verifyPhoneOtp, tokenDigest, dispatchOrderStatusSms } from "./native-api.server";
 import { isSameOriginRequest, normalizeIndianPhone } from "./customer-otp.server";
 import { evaluateDeliveryEligibility, validateCoordinates } from "./delivery-eligibility.server";
@@ -26,16 +26,6 @@ const VENDOR_SESSION_DAYS = 30;
 
 function requirePersistentDatabase() {
   if (dbSource !== "neon") throw new Error("persistent_database_not_configured");
-}
-function safeEqual(left: string, right: string) {
-  const a = Buffer.from(left);
-  const b = Buffer.from(right);
-  return a.length === b.length && timingSafeEqual(a, b);
-}
-function isSuperAdminRequest(request: Request) {
-  const expected = getSuperAdminApiKey();
-  const supplied = request.headers.get("x-native-superadmin-key") ?? "";
-  return Boolean(expected && supplied && safeEqual(expected, supplied));
 }
 function readCookie(request: Request, name: string): string | null {
   const raw = request.headers.get("cookie") ?? "";
@@ -604,7 +594,7 @@ export async function logoutVendor(request: Request) {
 
 export async function listSuperAdminVendors(request: Request) {
   requirePersistentDatabase();
-  if (!isSuperAdminRequest(request)) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
+  if (!(await isSuperAdminRequest(request))) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
   const sql = await getSql();
   const rows = await sql.query<Row>(
     "select id,name,phone,status,service_pincodes,accepting_orders,opens_at,closes_at," +
@@ -618,7 +608,7 @@ export async function listSuperAdminVendors(request: Request) {
 
 export async function createSuperAdminVendor(request: Request, body: unknown) {
   requirePersistentDatabase();
-  if (!isSuperAdminRequest(request)) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
+  if (!(await isSuperAdminRequest(request))) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
   if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false as const, status: 400, error: "Invalid vendor details." };
   const value = body as Record<string, unknown>;
   const name = typeof value.name === "string" ? value.name.trim().slice(0, 100) : "";
@@ -657,7 +647,7 @@ export async function createSuperAdminVendor(request: Request, body: unknown) {
 
 export async function setSuperAdminVendorStatus(request: Request, vendorId: string, body: unknown) {
   requirePersistentDatabase();
-  if (!isSuperAdminRequest(request)) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
+  if (!(await isSuperAdminRequest(request))) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
   const status = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>).status : null;
   if (!["pending", "approved", "suspended"].includes(String(status))) return { ok: false as const, status: 400, error: "Unsupported vendor status." };
   const sql = await getSql();
@@ -681,7 +671,7 @@ export async function setSuperAdminVendorStatus(request: Request, vendorId: stri
 
 export async function setSuperAdminVendorLocation(request: Request, vendorId: string, body: unknown) {
   requirePersistentDatabase();
-  if (!isSuperAdminRequest(request)) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
+  if (!(await isSuperAdminRequest(request))) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
   if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false as const, status: 400, error: "Invalid vendor location." };
   const value = body as Record<string, unknown>;
   const coords = validateCoordinates(Number(value.shopLatitude), Number(value.shopLongitude));
@@ -707,7 +697,7 @@ export async function setSuperAdminVendorLocation(request: Request, vendorId: st
 
 export async function setSuperAdminVendorPriority(request: Request, vendorId: string, body: unknown) {
   requirePersistentDatabase();
-  if (!isSuperAdminRequest(request)) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
+  if (!(await isSuperAdminRequest(request))) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
   const priority = body && typeof body === "object" && !Array.isArray(body)
     ? Math.round(Number((body as Record<string, unknown>).priority))
     : Number.NaN;
@@ -734,7 +724,7 @@ export async function setSuperAdminVendorPriority(request: Request, vendorId: st
 
 export async function setSuperAdminVendorAcceptingOrders(request: Request, vendorId: string, body: unknown) {
   requirePersistentDatabase();
-  if (!isSuperAdminRequest(request)) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
+  if (!(await isSuperAdminRequest(request))) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
   const acceptingOrders = body && typeof body === "object" && !Array.isArray(body)
     ? (body as Record<string, unknown>).acceptingOrders
     : null;
@@ -761,7 +751,7 @@ export async function setSuperAdminVendorAcceptingOrders(request: Request, vendo
 
 export async function getSuperAdminCoverage(request: Request) {
   requirePersistentDatabase();
-  if (!isSuperAdminRequest(request)) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
+  if (!(await isSuperAdminRequest(request))) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
   const sql = await getSql();
   const [vendorRows, zoneRows, requestRows, auditRows, invRows] = await Promise.all([
     sql.query<Row>(
@@ -873,7 +863,7 @@ export async function getSuperAdminCoverage(request: Request) {
 
 export async function createSuperAdminZone(request: Request, body: unknown) {
   requirePersistentDatabase();
-  if (!isSuperAdminRequest(request)) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
+  if (!(await isSuperAdminRequest(request))) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return { ok: false as const, status: 400, error: "Invalid delivery zone payload." };
   }
@@ -930,7 +920,7 @@ export async function createSuperAdminZone(request: Request, body: unknown) {
 
 export async function updateSuperAdminZone(request: Request, zoneId: string, body: unknown) {
   requirePersistentDatabase();
-  if (!isSuperAdminRequest(request)) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
+  if (!(await isSuperAdminRequest(request))) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return { ok: false as const, status: 400, error: "Invalid zone update." };
   }
@@ -995,7 +985,7 @@ export async function updateSuperAdminZone(request: Request, zoneId: string, bod
 
 export async function deleteSuperAdminZone(request: Request, zoneId: string) {
   requirePersistentDatabase();
-  if (!isSuperAdminRequest(request)) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
+  if (!(await isSuperAdminRequest(request))) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
   const sql = await getSql();
   const rows = await sql.query<Row>(
     "delete from native_vendor_delivery_zones where id=$1 returning id, vendor_id, name",
@@ -1014,7 +1004,7 @@ export async function deleteSuperAdminZone(request: Request, zoneId: string) {
 
 export async function reviewSuperAdminCoverageRequest(request: Request, requestId: string, body: unknown) {
   requirePersistentDatabase();
-  if (!isSuperAdminRequest(request)) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
+  if (!(await isSuperAdminRequest(request))) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return { ok: false as const, status: 400, error: "Invalid review request." };
   }
@@ -1094,7 +1084,7 @@ export async function reviewSuperAdminCoverageRequest(request: Request, requestI
 
 export async function checkSuperAdminCoverage(request: Request, body: unknown) {
   requirePersistentDatabase();
-  if (!isSuperAdminRequest(request)) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
+  if (!(await isSuperAdminRequest(request))) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
   const value = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>) : {};
   const coords = validateCoordinates(Number(value.latitude), Number(value.longitude));
   if (!coords) {
@@ -1122,7 +1112,7 @@ export async function checkSuperAdminCoverage(request: Request, body: unknown) {
 
 export async function assignSuperAdminOrder(request: Request, orderId: string, body: unknown) {
   requirePersistentDatabase();
-  if (!isSuperAdminRequest(request)) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
+  if (!(await isSuperAdminRequest(request))) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
   const vendorId = body && typeof body === "object" && !Array.isArray(body) ? (body as Record<string, unknown>).vendorId : null;
   if (typeof vendorId !== "string" || !vendorId.trim()) return { ok: false as const, status: 400, error: "Choose a vendor." };
   const sql = await getSql();
@@ -1146,7 +1136,7 @@ export async function assignSuperAdminOrder(request: Request, orderId: string, b
 
 export async function getSuperAdminDashboard(request: Request) {
   requirePersistentDatabase();
-  if (!isSuperAdminRequest(request)) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
+  if (!(await isSuperAdminRequest(request))) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
   const sql = await getSql();
   const [orders, vendors, customers, complaints] = await Promise.all([
     sql.query<Row>(
@@ -1191,7 +1181,7 @@ export async function getSuperAdminDashboard(request: Request) {
 
 export async function listSuperAdminOrders(request: Request) {
   requirePersistentDatabase();
-  if (!isSuperAdminRequest(request)) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
+  if (!(await isSuperAdminRequest(request))) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
   const sql = await getSql();
   const rows = await sql.query<Row>(
     "select o.id,o.customer_name,o.customer_phone,o.quantity,o.unit_price_paise,o.water_can_quantity," +
@@ -1228,7 +1218,7 @@ export async function listSuperAdminOrders(request: Request) {
 
 export async function listSuperAdminComplaints(request: Request) {
   requirePersistentDatabase();
-  if (!isSuperAdminRequest(request)) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
+  if (!(await isSuperAdminRequest(request))) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
   const sql = await getSql();
   const rows = await sql.query<Row>(
     "select id,customer_name,customer_phone,message,status,created_at,updated_at " +
@@ -1247,7 +1237,7 @@ export async function listSuperAdminComplaints(request: Request) {
 
 export async function updateSuperAdminComplaintStatus(request: Request, complaintId: string, body: unknown) {
   requirePersistentDatabase();
-  if (!isSuperAdminRequest(request)) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
+  if (!(await isSuperAdminRequest(request))) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
   const status = body && typeof body === "object" && !Array.isArray(body)
     ? (body as Record<string, unknown>).status : null;
   if (!["open", "in_progress", "resolved", "closed"].includes(String(status))) {
@@ -1274,7 +1264,7 @@ export async function updateSuperAdminComplaintStatus(request: Request, complain
 
 export async function listSuperAdminInventory(request: Request) {
   requirePersistentDatabase();
-  if (!isSuperAdminRequest(request)) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
+  if (!(await isSuperAdminRequest(request))) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
   const sql = await getSql();
   const rows = await sql.query<Row>(
     "select i.vendor_id,v.name as vendor_name,v.status as vendor_status,i.product_key," +
@@ -1295,7 +1285,7 @@ export async function listSuperAdminInventory(request: Request) {
 
 export async function updateSuperAdminInventory(request: Request, vendorId: string, productKey: string, body: unknown) {
   requirePersistentDatabase();
-  if (!isSuperAdminRequest(request)) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
+  if (!(await isSuperAdminRequest(request))) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
   const key = productKey.trim().toLowerCase();
   if (!/^[a-z][a-z0-9_]{1,39}$/.test(key)) return { ok: false as const, status: 400, error: "Unsupported inventory product." };
   if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false as const, status: 400, error: "Invalid inventory update." };
@@ -1325,7 +1315,7 @@ export async function updateSuperAdminInventory(request: Request, vendorId: stri
 
 export async function getSuperAdminCatalog(request: Request) {
   requirePersistentDatabase();
-  if (!isSuperAdminRequest(request)) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
+  if (!(await isSuperAdminRequest(request))) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
   const sql = await getSql();
   const rows = await sql.query<Row>(
     "select product_key,product_name,icon_emoji,unit_price_paise,pack_label,enabled,sort_order,max_per_order,updated_at from native_product_catalog order by sort_order asc,product_name asc",
@@ -1348,7 +1338,7 @@ export async function getSuperAdminCatalog(request: Request) {
 
 export async function updateSuperAdminCatalog(request: Request, body: unknown) {
   requirePersistentDatabase();
-  if (!isSuperAdminRequest(request)) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
+  if (!(await isSuperAdminRequest(request))) return { ok: false as const, status: 401, error: "Super Admin authorization failed." };
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     return { ok: false as const, status: 400, error: "Invalid catalogue update." };
   }
