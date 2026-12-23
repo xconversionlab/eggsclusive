@@ -8,14 +8,14 @@ import android.graphics.BitmapFactory
 import android.location.Geocoder
 import android.location.Location
 import android.location.LocationManager
-import android.os.Build
-import android.os.Looper
+import android.os.CancellationSignal
+import android.os.SystemClock
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -42,7 +42,15 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.core.location.LocationManagerCompat
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlin.coroutines.resume
+import java.net.URLEncoder
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.HttpURLConnection
@@ -160,158 +168,238 @@ private suspend fun loadTile(context: Context, url: String): ImageBitmap? = with
     BitmapFactory.decodeFile(cached.absolutePath)?.asImageBitmap()
 }
 
+private data class LocationSearchResult(val title: String, val point: MapPoint)
+
+internal fun validDeliveryPin(latitude: Double, longitude: Double): Boolean =
+    latitude.isFinite() && longitude.isFinite() && latitude in -85.05112878..85.05112878 &&
+        longitude in -180.0..180.0 && (latitude != 0.0 || longitude != 0.0)
+
+@SuppressLint("MissingPermission")
+private suspend fun currentFix(context: Context, manager: LocationManager, provider: String): Location? =
+    withTimeoutOrNull(8000L) {
+        suspendCancellableCoroutine<Location?> { continuation ->
+            val signal = CancellationSignal()
+            continuation.invokeOnCancellation { signal.cancel() }
+            try {
+                LocationManagerCompat.getCurrentLocation(manager, provider, signal, context.mainExecutor) { location ->
+                    if (continuation.isActive) continuation.resume(location)
+                }
+            } catch (_: Exception) {
+                if (continuation.isActive) continuation.resume(null)
+            }
+        }
+    }
+
 @Composable
 fun MapPickerScreen(
     initialLatitude: Double,
     initialLongitude: Double,
+    initialQuery: String,
     onCancel: () -> Unit,
     onConfirm: (Double, Double) -> Unit,
 ) {
     val context = LocalContext.current
-    val hasSavedPin = initialLatitude != 0.0 || initialLongitude != 0.0
+    val scope = rememberCoroutineScope()
+    val hasSavedPin = validDeliveryPin(initialLatitude, initialLongitude)
     var center by remember {
-        mutableStateOf(
-            if (hasSavedPin) MapPoint(initialLatitude, initialLongitude)
-            else MapPoint(20.5937, 78.9629),
-        )
+        mutableStateOf(if (hasSavedPin) MapPoint(initialLatitude, initialLongitude) else MapPoint(13.0827, 80.2707))
     }
-    var zoom by remember { mutableIntStateOf(16) }
+    var zoom by remember { mutableIntStateOf(if (hasSavedPin) 17 else 11) }
     var locationChosen by remember { mutableStateOf(hasSavedPin) }
     var locating by remember { mutableStateOf(false) }
-    var message by remember {
-        mutableStateOf(
-            if (hasSavedPin) ""
-            else "Use my location or move the map pin to your delivery address.",
-        )
+    var locationJob by remember { mutableStateOf<Job?>(null) }
+    var message by remember { mutableStateOf(if (hasSavedPin) "Adjust the pin if needed." else "Search for your address or use your current location.") }
+    var searchOpen by remember { mutableStateOf(false) }
+    var query by remember { mutableStateOf(initialQuery) }
+    var searching by remember { mutableStateOf(false) }
+    var results by remember { mutableStateOf(emptyList<LocationSearchResult>()) }
+    var searchError by remember { mutableStateOf("") }
+    var searchJob by remember { mutableStateOf<Job?>(null) }
+
+    fun stopLocation() {
+        locationJob?.cancel()
+        locating = false
     }
 
-    fun acceptLocation(location: Location?) {
-        locating = false
-        if (location == null) {
-            message = "Could not get your location. Drag the map pin to select it manually."
-        } else {
-            center = MapPoint(location.latitude, location.longitude)
-            locationChosen = true
-            message = "Your current location is pinned. Drag the map to fine-tune it."
-        }
-    }
+    fun permissionGranted() =
+        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED ||
+        ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
     @SuppressLint("MissingPermission")
     fun locateWithPermission() {
-        try {
-            val manager = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
-            val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-            val provider = if (fine && manager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                LocationManager.GPS_PROVIDER
-            } else if (manager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                LocationManager.NETWORK_PROVIDER
-            } else {
-                null
+        locationJob?.cancel()
+        locating = true
+        message = "Finding your current location…"
+        locationJob = scope.launch {
+            try {
+                val manager = context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+                if (!LocationManagerCompat.isLocationEnabled(manager)) {
+                    message = "Switch on device location in Settings, then try again."
+                    return@launch
+                }
+                val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+                val providers = listOfNotNull(
+                    LocationManager.GPS_PROVIDER.takeIf { fine && manager.isProviderEnabled(it) },
+                    LocationManager.NETWORK_PROVIDER.takeIf { manager.isProviderEnabled(it) },
+                )
+                var fix: Location? = null
+                for (provider in providers) {
+                    val candidate = currentFix(context, manager, provider)
+                    if (candidate != null && validDeliveryPin(candidate.latitude, candidate.longitude)) {
+                        fix = candidate
+                        if (candidate.hasAccuracy() && candidate.accuracy <= 100f) break
+                    }
+                }
+                if (fix == null) {
+                    fix = providers.mapNotNull { provider -> runCatching { manager.getLastKnownLocation(provider) }.getOrNull() }
+                        .filter { SystemClock.elapsedRealtimeNanos() - it.elapsedRealtimeNanos in 0L..120_000_000_000L }
+                        .filter { validDeliveryPin(it.latitude, it.longitude) }
+                        .minByOrNull { if (it.hasAccuracy()) it.accuracy else Float.MAX_VALUE }
+                }
+                val location = fix
+                if (location != null) {
+                    center = MapPoint(location.latitude, location.longitude)
+                    zoom = 17
+                    locationChosen = true
+                    message = if (location.hasAccuracy() && location.accuracy > 100f)
+                        "Approximate location found. Move the pin to your exact doorway."
+                    else "Location found. Check the pin is at your doorstep."
+                } else {
+                    message = "Location unavailable. Try outdoors, enable precise location, or search for your address."
+                }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                message = "Could not find your location. Check permissions or search for your address."
+            } finally {
+                locating = false
             }
-            if (provider == null) {
-                acceptLocation(null)
-                return
-            }
-            val last = manager.getLastKnownLocation(provider)
-            if (last != null) {
-                acceptLocation(last)
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                manager.getCurrentLocation(provider, null, context.mainExecutor) { acceptLocation(it) }
-            } else {
-                manager.requestSingleUpdate(provider, { acceptLocation(it) }, Looper.getMainLooper())
-            }
-        } catch (_: SecurityException) {
-            acceptLocation(null)
-        } catch (_: Exception) {
-            acceptLocation(null)
         }
     }
 
-    val permissionLauncher = rememberLauncherForActivityResult(
-        ActivityResultContracts.RequestMultiplePermissions(),
-    ) { grants ->
-        if (grants.values.any { it }) locateWithPermission()
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
+        if (grants.values.any { it } || permissionGranted()) locateWithPermission()
         else {
             locating = false
-            message = "Location permission was not granted. You can still move the map pin manually."
+            message = "Allow location in Android app settings, or search and move the pin manually."
         }
     }
 
-    Column(Modifier.fillMaxSize().background(Paper).padding(horizontal = 16.dp, vertical = 12.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = onCancel) {
-                Icon(Icons.Filled.ArrowBack, contentDescription = "Back", tint = Navy)
+    fun choosePoint(point: MapPoint) {
+        stopLocation()
+        center = point
+        zoom = 17
+        locationChosen = true
+        message = "Move the map to place the pin on your entrance."
+    }
+
+    fun searchAddress() {
+        val lookup = query.trim()
+        if (lookup.length < 3) return
+        searchJob?.cancel()
+        searching = true
+        searchError = ""
+        results = emptyList()
+        searchJob = scope.launch {
+            try {
+                val found = withContext(Dispatchers.IO) {
+                    val encoded = URLEncoder.encode(lookup, "UTF-8")
+                    val response = nativeApiRequest("/api/native/geocode/search?q=$encoded", "GET")
+                    val items = response.optJSONArray("results")
+                    if (items == null) emptyList() else (0 until items.length()).mapNotNull { index ->
+                        val item = items.optJSONObject(index) ?: return@mapNotNull null
+                        val lat = item.optDouble("latitude")
+                        val lng = item.optDouble("longitude")
+                        if (validDeliveryPin(lat, lng)) LocationSearchResult(item.optString("displayName"), MapPoint(lat, lng)) else null
+                    }
+                }
+                results = found
+                if (found.isEmpty()) searchError = "No matching addresses. Try your locality, city or pincode."
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                searchError = "Search is unavailable. Use your current location or move the map manually."
+            } finally {
+                searching = false
             }
+        }
+    }
+
+    androidx.activity.compose.BackHandler(onBack = onCancel)
+
+    Column(Modifier.fillMaxSize().background(Paper).navigationBarsPadding().padding(horizontal = 14.dp, vertical = 8.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onCancel) { Icon(Icons.Filled.ArrowBack, contentDescription = "Back", tint = Navy) }
             Column(Modifier.weight(1f)) {
                 Text("DELIVERY LOCATION", color = Blue, fontWeight = FontWeight.ExtraBold, fontSize = 9.sp, letterSpacing = 1.5.sp)
                 Text("Pin your doorstep", color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 21.sp)
             }
         }
-        Text("Move the map until the pin is exactly at your entrance.", color = Muted, fontSize = 12.sp)
-        Spacer(Modifier.height(12.dp))
-
+        OutlinedButton(onClick = { stopLocation(); searchOpen = true }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
+            Text("Search address or pincode", fontWeight = FontWeight.Bold)
+        }
+        Spacer(Modifier.height(6.dp))
         BoxWithConstraints(
-            Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(23.dp)).background(Color(0xFFE6EDF2)),
+            Modifier.fillMaxWidth().weight(1f).clip(RoundedCornerShape(18.dp)).background(Color(0xFFE6EDF2)),
         ) {
             val tiles = remember(center, zoom, maxWidth, maxHeight) {
                 visibleTiles(center, zoom, maxWidth.value, maxHeight.value)
             }
             Box(
-                Modifier.fillMaxSize().pointerInput(zoom) {
-                    detectDragGestures { change, drag ->
-                        change.consume()
-                        val current = center
-                        val (worldX, worldY) = project(current, zoom)
-                        center = unproject(worldX - drag.x / density, worldY - drag.y / density, zoom)
-                        locationChosen = true
+                Modifier.fillMaxSize().pointerInput(Unit) {
+                    var pinch = 1f
+                    detectTransformGestures { _, pan, scale, _ ->
+                        stopLocation()
+                        val (worldX, worldY) = project(center, zoom)
+                        if (pan.x != 0f || pan.y != 0f) {
+                            center = unproject(worldX - pan.x / density, worldY - pan.y / density, zoom)
+                        }
+                        if (scale != 1f) {
+                            pinch *= scale
+                            if (pinch >= 1.35f) { zoom = (zoom + 1).coerceAtMost(19); pinch = 1f }
+                            else if (pinch <= .74f) { zoom = (zoom - 1).coerceAtLeast(5); pinch = 1f }
+                        }
+                        if (zoom >= 15) locationChosen = true
+                        message = if (zoom < 15) "Zoom in to street level to select your doorway." else "Place the pin on your doorstep."
                     }
                 },
             ) {
-                tiles.forEach { tile ->
-                    MapTile(tile.url, tile.left, tile.top)
-                }
-                Column(
-                    Modifier.align(Alignment.Center).offset(y = (-18).dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                ) {
+                tiles.forEach { tile -> key(tile.url) { MapTile(tile.url, tile.left, tile.top) } }
+                Column(Modifier.align(Alignment.Center).offset(y = (-18).dp), horizontalAlignment = Alignment.CenterHorizontally) {
                     Icon(Icons.Filled.LocationOn, contentDescription = "Delivery pin", tint = Color(0xFF087FCE), modifier = Modifier.size(47.dp))
-                    Surface(color = Navy.copy(alpha = .94f), shape = RoundedCornerShape(50)) {
+                    Surface(color = Navy, shape = RoundedCornerShape(50)) {
                         Text("DELIVER HERE", color = Color.White, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold,
-                            letterSpacing = 1.sp, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp))
                     }
                 }
-                Column(
-                    Modifier.align(Alignment.TopEnd).padding(10.dp).clip(RoundedCornerShape(13.dp))
-                        .background(Color.White.copy(alpha = .96f)).border(1.dp, Line, RoundedCornerShape(13.dp)),
-                ) {
-                    IconButton(onClick = { zoom = (zoom + 1).coerceAtMost(19) }) { Icon(Icons.Filled.Add, "Zoom in", tint = Navy) }
-                    Divider(color = Line)
-                    IconButton(onClick = { zoom = (zoom - 1).coerceAtLeast(12) }) { Icon(Icons.Filled.Remove, "Zoom out", tint = Navy) }
+            }
+            Column(
+                Modifier.align(Alignment.TopEnd).padding(8.dp).width(52.dp).clip(RoundedCornerShape(12.dp))
+                    .background(Color.White).border(1.dp, Line, RoundedCornerShape(12.dp)),
+            ) {
+                IconButton(onClick = { stopLocation(); zoom = (zoom + 1).coerceAtMost(19) }, enabled = zoom < 19, modifier = Modifier.size(52.dp)) {
+                    Icon(Icons.Filled.Add, "Zoom in", tint = Navy)
                 }
-                Surface(
-                    Modifier.align(Alignment.BottomEnd).padding(7.dp),
-                    color = Color.White.copy(alpha = .92f),
-                    shape = RoundedCornerShape(5.dp),
-                ) {
-                    Text("© OpenStreetMap contributors", fontSize = 9.sp, color = Ink, modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp))
+                Divider(color = Line)
+                IconButton(onClick = { stopLocation(); zoom = (zoom - 1).coerceAtLeast(5) }, enabled = zoom > 5, modifier = Modifier.size(52.dp)) {
+                    Icon(Icons.Filled.Remove, "Zoom out", tint = Navy)
                 }
+            }
+            Surface(Modifier.align(Alignment.BottomEnd).padding(6.dp), color = Color.White.copy(alpha = .92f), shape = RoundedCornerShape(5.dp)) {
+                Text("© OpenStreetMap contributors", fontSize = 9.sp, color = Ink, modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp))
             }
         }
 
-        Spacer(Modifier.height(10.dp))
-        Text("Pin: %.5f, %.5f".format(Locale.US, center.lat, center.lng), color = Muted, fontSize = 11.sp)
-        if (message.isNotBlank()) {
-            Text(message, color = Blue, fontSize = 11.sp, modifier = Modifier.padding(top = 6.dp))
-        }
-        Spacer(Modifier.height(10.dp))
+        Spacer(Modifier.height(6.dp))
+        Text(message, color = Blue, fontSize = 12.sp, maxLines = 3, lineHeight = 16.sp)
+        Spacer(Modifier.height(6.dp))
         OutlinedButton(
             onClick = {
-                locating = true
-                message = "Finding your current location…"
-                val fine = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
-                val coarse = ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
-                if (fine || coarse) locateWithPermission()
-                else permissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                if (permissionGranted()) locateWithPermission()
+                else {
+                    locating = true
+                    permissionLauncher.launch(arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION))
+                }
             },
             enabled = !locating,
             modifier = Modifier.fillMaxWidth().height(48.dp),
@@ -320,14 +408,38 @@ fun MapPickerScreen(
             Icon(Icons.Filled.MyLocation, contentDescription = null, tint = Blue)
             Text(if (locating) "Locating…" else "Use my location", modifier = Modifier.padding(start = 8.dp), fontWeight = FontWeight.Bold)
         }
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
         Button(
-            onClick = { onConfirm(center.lat, center.lng) },
-            enabled = locationChosen,
+            onClick = { stopLocation(); onConfirm(center.lat, center.lng) },
+            enabled = locationChosen && zoom >= 15 && !locating && validDeliveryPin(center.lat, center.lng),
             modifier = Modifier.fillMaxWidth().height(53.dp),
             shape = RoundedCornerShape(15.dp),
             colors = ButtonDefaults.buttonColors(containerColor = Navy),
         ) { Text("Confirm delivery location", fontWeight = FontWeight.ExtraBold) }
+    }
+    if (searchOpen) {
+        AlertDialog(
+            onDismissRequest = { searchJob?.cancel(); searchOpen = false },
+            title = { Text("Find your delivery address") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = query, onValueChange = { query = it }, label = { Text("Locality, street or pincode") },
+                        singleLine = true, modifier = Modifier.fillMaxWidth())
+                    if (searching) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (searchError.isNotBlank()) Text(searchError, color = Muted)
+                    Column(Modifier.heightIn(max = 220.dp).verticalScroll(rememberScrollState())) {
+                        results.forEach { result ->
+                            TextButton(onClick = { choosePoint(result.point); searchOpen = false }, modifier = Modifier.fillMaxWidth()) {
+                                Text(result.title.ifBlank { "Select this location" })
+                            }
+                            Divider(color = Line)
+                        }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { searchAddress() }, enabled = !searching && query.trim().length >= 3) { Text("Search") } },
+            dismissButton = { TextButton(onClick = { searchJob?.cancel(); searchOpen = false }) { Text("Cancel") } },
+        )
     }
 }
 
