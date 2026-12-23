@@ -223,6 +223,7 @@ private fun SpencersApp() {
     var showSplash by rememberSaveable { mutableStateOf(true) }
     var waterCanIncluded by rememberSaveable { mutableStateOf(false) }
     var placingOrder by remember { mutableStateOf(false) }
+    var orderError by remember(profile.latitude, profile.longitude, profile.address, eggQuantity, waterQuantity, waterCanIncluded, additionalQuantities, noEmptyBottles) { mutableStateOf("") }
 
     LaunchedEffect(Unit) {
         delay(950)
@@ -276,9 +277,14 @@ private fun SpencersApp() {
     }
     fun placeOrder() {
         if (placingOrder) return
+        orderError = ""
         if (!profile.isReady || sessionToken.isBlank()) {
             tab = MainTab.Profile
             scope.launch { snackbar.showSnackbar("Complete your verified mobile profile and delivery address first.") }
+            return
+        }
+        if (!validDeliveryPin(profile.latitude, profile.longitude)) {
+            showMap = true
             return
         }
         val eggProduct = serverCatalog.firstOrNull { it.productKey == "egg" }
@@ -372,7 +378,8 @@ private fun SpencersApp() {
                 historyPage = "orders"
                 snackbar.showSnackbar("Order " + orderId + " placed. Track updates in Status.")
             } catch (error: Exception) {
-                snackbar.showSnackbar(error.message ?: "Could not place the order. Please try again.")
+                orderError = error.message ?: "Could not place the order. Please try again."
+                snackbar.showSnackbar(orderError)
             } finally {
                 placingOrder = false
             }
@@ -608,21 +615,12 @@ private fun SpencersApp() {
         MapPickerScreen(
             initialLatitude = profile.latitude,
             initialLongitude = profile.longitude,
+            initialQuery = listOf(profile.street, profile.area, profile.city, profile.pincode).filter { it.isNotBlank() }.joinToString(", "),
             onCancel = { showMap = false },
             onConfirm = { latitude, longitude ->
-                scope.launch {
-                    val resolved = reverseGeocodeLocation(context, latitude, longitude)
-                    val next = profile.copy(
-                        latitude = latitude,
-                        longitude = longitude,
-                        street = resolved?.street?.takeIf { it.isNotBlank() } ?: profile.street,
-                        area = resolved?.area?.takeIf { it.isNotBlank() } ?: profile.area,
-                        city = resolved?.city?.takeIf { it.isNotBlank() } ?: profile.city,
-                    )
-                    saveProfile(next)
-                    showMap = false
-                    snackbar.showSnackbar("Delivery pin saved. Review the address details before placing an order.")
-                }
+                saveProfile(profile.copy(latitude = latitude, longitude = longitude))
+                showMap = false
+                scope.launch { snackbar.showSnackbar("Delivery pin saved. Review your address before placing an order.") }
             },
         )
         return
@@ -696,8 +694,10 @@ private fun SpencersApp() {
                     noEmptyBottles = noEmptyBottles,
                     onNoEmptyBottlesChange = { noEmptyBottles = it },
                     onPlaceOrder = ::placeOrder,
+                    placingOrder = placingOrder,
+                    orderError = orderError,
                     onOpenProfile = { tab = MainTab.Profile },
-                    onOpenMap = { tab = MainTab.Profile; showMap = true },
+                    onOpenMap = { showMap = true },
                     onPartnerEnquiry = { name, phone ->
                         shareMessage(context, "Partner with Spencer's Enterprises", "I would like to partner with Spencer's Enterprises.\nName: " + name + "\nPhone: " + phone)
                     },
@@ -918,6 +918,8 @@ private fun OrderScreen(
     noEmptyBottles: Boolean,
     onNoEmptyBottlesChange: (Boolean) -> Unit,
     onPlaceOrder: () -> Unit,
+    placingOrder: Boolean,
+    orderError: String,
     onOpenProfile: () -> Unit,
     onOpenMap: () -> Unit,
     onPartnerEnquiry: (String, String) -> Unit,
@@ -1051,7 +1053,7 @@ private fun OrderScreen(
                 }
                 OutlinedButton(onClick = onOpenMap, modifier = Modifier.fillMaxWidth().height(52.dp), shape = RoundedCornerShape(14.dp)) {
                     Icon(Icons.Filled.LocationOn, null, tint = Blue)
-                    Text("Pin this address on map", modifier = Modifier.padding(start = 7.dp))
+                    Text(if (validDeliveryPin(profile.latitude, profile.longitude)) "Update delivery pin" else "Pin this address on map", modifier = Modifier.padding(start = 7.dp))
                 }
             }
         }
@@ -1080,13 +1082,19 @@ private fun OrderScreen(
         }
         Button(
             onClick = onPlaceOrder,
-            enabled = profile.isReady && hasSelectedProducts && (eggQuantity == 0 || (eggQuantity >= 10 && eggProduct?.enabled == true)) && (!waterCanIncluded || waterProduct?.enabled == true),
+            enabled = !placingOrder && profile.isReady && hasSelectedProducts && (eggQuantity == 0 || (eggQuantity >= 10 && eggProduct?.enabled == true)) && (!waterCanIncluded || waterProduct?.enabled == true),
             modifier = Modifier.fillMaxWidth().height(55.dp),
             shape = RoundedCornerShape(17.dp),
             colors = ButtonDefaults.buttonColors(containerColor = Navy),
         ) {
-            Text(if (hasSelectedProducts) "Place order · " + money(total) else "Add items to continue", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            Text(if (placingOrder) "Placing order…" else if (hasSelectedProducts) "Place order · " + money(total) else "Add items to continue", fontWeight = FontWeight.Bold, fontSize = 15.sp)
             Icon(Icons.Filled.ArrowForward, null, modifier = Modifier.padding(start = 9.dp))
+        }
+        if (orderError.isNotBlank()) {
+            Card(colors = CardDefaults.cardColors(containerColor = Color(0xFFFFF2ED)), modifier = Modifier.fillMaxWidth()) {
+                Text(orderError, color = Color(0xFF8B3024), fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp, modifier = Modifier.padding(12.dp))
+            }
         }
         Text("Pay the delivery partner in cash when your order arrives. No online payment is taken in this app.", color = Muted, fontSize = 10.sp, lineHeight = 15.sp)
     }
@@ -1393,7 +1401,7 @@ private fun ProfileScreen(
                     Text(profile.address, color = Muted, fontSize = 12.sp, lineHeight = 18.sp)
                     OutlinedButton(onClick = onOpenMap, modifier = Modifier.fillMaxWidth()) {
                         Icon(Icons.Filled.LocationOn, null, tint = Blue)
-                        Text("Add or update map pin (optional)", modifier = Modifier.padding(start = 7.dp))
+                        Text("Add or update delivery pin", modifier = Modifier.padding(start = 7.dp))
                     }
                 }
             }
@@ -1481,7 +1489,7 @@ private fun ProfileScreen(
                             Text("Example: Mother's home", color = Muted, fontSize = 11.sp)
                         }
                         Text(
-                            "Door, street, area, city and pincode are required. Map pin and landmark are optional.",
+                            "Door, street, area, city and pincode are required. Pin your location after saving the address.",
                             color = Muted,
                             fontSize = 11.sp,
                             lineHeight = 16.sp,
@@ -1891,7 +1899,7 @@ private fun saveWallet(prefs: SharedPreferences, entries: List<WalletTransaction
     prefs.edit().putString("wallet_entries", array.toString()).apply()
 }
 
-private fun nativeApiRequest(
+internal fun nativeApiRequest(
     path: String,
     method: String,
     body: JSONObject? = null,
