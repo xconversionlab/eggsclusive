@@ -55,6 +55,7 @@ test("repository migrations directory contains ordered Spencer's SQL migrations"
       "0012_map_delivery_zones.sql",
       "0013_dynamic_product_catalog.sql",
     "0014_superadmin_credentials.sql",
+    "0015_prepaid_checkout_uniqueness.sql",
     ],
   );
 });

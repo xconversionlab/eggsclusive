@@ -5,12 +5,8 @@ import { evaluateDeliveryEligibility } from "./delivery-eligibility.server";
 import { authenticateNativeRequest } from "./native-api.server";
 import { startPrepaidLink, syncPrepaidWebhook } from "./prepaid.server";
 
-/**
- * Online Razorpay payments remain disabled until live order creation,
- * checkout signature verification, and webhook verification pass end-to-end QA.
- * Cash on delivery remains active.
- */
-export const RAZORPAY_PAYMENTS_ENABLED = true;
+/** Live configuration gate; checkout independently validates the key and webhook secret. */
+export const RAZORPAY_PAYMENTS_ENABLED = Boolean(getReservedRazorpayConfig()?.keyId.startsWith("rzp_live_") && getReservedRazorpayConfig()?.webhookSecret);
 
 function requirePersistentDatabase() {
   if (dbSource !== "neon") {

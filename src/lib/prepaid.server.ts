@@ -6,7 +6,7 @@ type Pending = { id: string; customer_id: string; total_paise: number; created_a
 type Link = { id?: string; reference_id?: string; status?: string; currency?: string; amount?: number; amount_paid?: number; short_url?: string; payments?: { payment_id?: string }[] };
 const HOLD_MINUTES = 40;
 
-async function gateway(path: string, body?: object): Promise<Link> {
+async function gateway<T = Link>(path: string, body?: object): Promise<T> {
   const config = getReservedRazorpayConfig();
   if (!config?.keyId.startsWith("rzp_live_") || !config.webhookSecret) throw new Error("Prepaid gateway is not configured.");
   const response = await fetch("https://api.razorpay.com/v1" + path, {
@@ -16,7 +16,7 @@ async function gateway(path: string, body?: object): Promise<Link> {
     signal: AbortSignal.timeout(8000),
   });
   if (!response.ok) throw new Error("Razorpay is temporarily unavailable. Retry from Orders.");
-  return await response.json() as Link;
+  return await response.json() as T;
 }
 
 async function releaseUnpaid(sql: Sql, id: string, reference: string | null) {
@@ -82,15 +82,23 @@ export async function startPrepaidLink(sql: Sql, customerId: string, orderId: st
       if (order.razorpay_order_id) return { ok:false as const,status:409,error:"This checkout uses an older payment reference. Contact support." };
       const expiry = Math.floor(new Date(order.created_at).getTime()/1000) + HOLD_MINUTES*60;
       if (expiry - Date.now()/1000 < 900) return { ok:false as const,status:409,error:"Payment window expired. Wait for the stock hold to clear, then place a new order." };
-      link = await gateway("/payment_links", {
+      const payload = {
         amount:Number(order.total_paise),currency:"INR",accept_partial:false,expire_by:expiry,
         reference_id:order.id,description:"Spencers Enterprises order " + order.id,
         notify:{sms:false,email:false},reminder_enable:false,
-      });
+      };
+      try { link = await gateway("/payment_links", payload); } catch {
+        const found = await gateway<{payment_links?: Link[]}>("/payment_links?reference_id=" + encodeURIComponent(order.id));
+        const existing = found.payment_links?.find(item=>item.reference_id===order.id);
+        if (!existing) throw new Error("Payment link unavailable.");
+        link=existing;
+      }
       if (!link.id?.startsWith("plink_") || link.reference_id !== order.id || link.currency !== "INR" || Number(link.amount) !== Number(order.total_paise)) throw new Error("Payment reference mismatch.");
       // Store the provider's opaque reference (plink_ distinguishes a Payment Link from order_).
       const updated = await sql.query<{id:string}>("update native_orders set razorpay_order_id=$2,updated_at=now() where id=$1 and razorpay_order_id is null and payment_status='pending' and status='placed' returning id", [order.id,link.id]);
       if (!updated[0]) return {ok:false as const,status:409,error:"Payment checkout changed. Retry from Orders."};
+      await reconcileLink(sql, {...order,razorpay_order_id:link.id}, link);
+      if (isFullyPaidLink(link,order)) return {ok:true as const,paymentStatus:"paid"};
     }
     if (link.status !== "created" || !link.short_url || !/^https:\/\/(rzp\.io|razorpay\.com|rzp\.in)\//.test(link.short_url)) return {ok:false as const,status:409,error:"Payment link is unavailable or expired. Refresh Orders."};
     return {ok:true as const,paymentStatus:"pending",paymentUrl:link.short_url};

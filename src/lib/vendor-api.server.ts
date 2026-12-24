@@ -317,33 +317,28 @@ export async function updateVendorOrderStatus(orderId: string, request: Request,
     if (previous !== "placed") return { ok: false as const, status: 409, error: "Only a new order can be declined." };
     const reason = note || "Vendor unable to fulfil the order";
     const updated = await sql.query<Row>(
-      "update native_orders set vendor_id=null,partner_shop='',partner_name='',partner_phone='',updated_at=now(),status_changed_at=now() " +
-      "where id=$1 and vendor_id=$2 and status='placed' returning id, quantity, water_can_quantity, milk_quantity, curd_quantity, additional_items, delivery_zone_id",
-      [orderId, auth.vendor.id],
+      `with released as (
+        update native_orders set vendor_id=null,partner_shop='',partner_name='',partner_phone='',updated_at=now(),status_changed_at=now()
+        where id=$1 and vendor_id=$2 and status='placed'
+        returning id,quantity,water_can_quantity,milk_quantity,curd_quantity,additional_items,delivery_zone_id
+      ), lines as (
+        select 'egg' as product_key, quantity as qty from released where delivery_zone_id is not null
+        union all select 'water',water_can_quantity from released where delivery_zone_id is not null
+        union all select 'milk',milk_quantity from released where delivery_zone_id is not null
+        union all select 'curd',curd_quantity from released where delivery_zone_id is not null
+        union all select j->>'productKey',(j->>'quantity')::integer
+          from released r cross join lateral jsonb_array_elements(coalesce(r.additional_items,'[]'::jsonb)) j where r.delivery_zone_id is not null
+      ), totals as (select product_key,sum(qty)::integer as qty from lines where qty>0 group by product_key),
+      restored as (
+        update native_vendor_inventory i set stock_units=i.stock_units+t.qty,updated_at=now()
+        from totals t where i.vendor_id=$2 and i.product_key=t.product_key returning i.product_key
+      ), audit as (
+        insert into native_order_events(id,order_id,from_status,to_status,note,actor)
+        select $3,id,'placed','placed',$4,$5 from released returning id
+      ) select id from released`,
+      [orderId,auth.vendor.id,randomUUID(),"Vendor declined: "+reason,"vendor:"+auth.vendor.id],
     );
-    if (!updated[0]) return { ok: false as const, status: 409, error: "Order changed elsewhere. Refresh and try again." };
-    // Restore stock reserved at order placement if zone-routed.
-    if (updated[0].delivery_zone_id) {
-      const restockLines: Array<{ key: string; qty: number }> = [
-        { key: "egg", qty: Number(updated[0].quantity ?? 0) },
-        { key: "water", qty: Number(updated[0].water_can_quantity ?? 0) },
-        { key: "milk", qty: Number(updated[0].milk_quantity ?? 0) },
-        { key: "curd", qty: Number(updated[0].curd_quantity ?? 0) },
-        ...((Array.isArray(updated[0].additional_items) ? updated[0].additional_items : []) as Array<{ productKey: string; quantity: number }>)
-          .map((item) => ({ key: item.productKey, qty: Number(item.quantity) })),
-      ];
-      for (const line of restockLines) {
-        if (line.qty <= 0) continue;
-        await sql.query(
-          "update native_vendor_inventory set stock_units = stock_units + $3, updated_at = now() where vendor_id = $1 and product_key = $2",
-          [auth.vendor.id, line.key, line.qty],
-        );
-      }
-    }
-    await sql.query(
-      "insert into native_order_events(id,order_id,from_status,to_status,note,actor) values($1,$2,'placed','placed',$3,$4)",
-      [randomUUID(), orderId, "Vendor declined: " + reason, "vendor:" + auth.vendor.id],
-    );
+    if (!updated[0]) return {ok:false as const,status:409,error:"Order changed elsewhere. Refresh and try again."};
     return { ok: true as const, orderId, status: "declined", assignmentReleased: true };
   }
 
@@ -1126,16 +1121,35 @@ export async function assignSuperAdminOrder(request: Request, orderId: string, b
   const sql = await getSql();
   const vendors = await sql.query<Row>("select id,name,phone from native_vendors where id=$1 and status='approved' limit 1", [vendorId]);
   if (!vendors[0]) return { ok: false as const, status: 404, error: "Approved vendor not found." };
-  const current = await sql.query<Row>("select status,vendor_id,payment_method,payment_status from native_orders where id=$1 limit 1", [orderId]);
-  if (!current[0]) return { ok: false as const, status: 404, error: "Order not found." };
-  if (current[0].payment_method === "razorpay" && current[0].payment_status !== "paid") return {ok:false as const,status:409,error:"Unpaid orders cannot be assigned."};
-  if (["cancelled", "delivered"].includes(String(current[0].status))) return { ok: false as const, status: 409, error: "Completed or cancelled orders cannot be reassigned." };
-  const updated = await sql.query<Row>(
-    "update native_orders set vendor_id=$2,partner_shop=$3,partner_name=$3,partner_phone=$4,updated_at=now() " +
-    "where id=$1 and status not in ('cancelled','delivered') returning id",
-    [orderId, vendorId, String(vendors[0].name), String(vendors[0].phone)],
-  );
-  if (!updated[0]) return { ok: false as const, status: 409, error: "Order changed elsewhere. Refresh and try again." };
+  const current = await sql.query<Row>("select status,vendor_id,payment_method,payment_status,latitude,longitude,quantity,water_can_quantity,milk_quantity,curd_quantity,additional_items from native_orders where id=$1 limit 1", [orderId]);
+  const order=current[0];
+  if (!order) return {ok:false as const,status:404,error:"Order not found."};
+  if (order.payment_method==="razorpay" && order.payment_status!=="paid") return {ok:false as const,status:409,error:"Unpaid orders cannot be assigned."};
+  if (order.status!=="placed") return {ok:false as const,status:409,error:"Only new, unassigned orders can be assigned."};
+  if (order.vendor_id === vendorId) return {ok:true as const,orderId,vendorId,vendorName:String(vendors[0].name)};
+  if (order.vendor_id) return {ok:false as const,status:409,error:"The currently assigned vendor must decline before reassignment."};
+  const quantities: Record<string,number> = {egg:Number(order.quantity??0),water:Number(order.water_can_quantity??0),milk:Number(order.milk_quantity??0),curd:Number(order.curd_quantity??0)};
+  for (const item of (Array.isArray(order.additional_items)?order.additional_items:[]) as {productKey:string;quantity:number}[]) quantities[item.productKey]=(quantities[item.productKey]??0)+Number(item.quantity);
+  const eligibility=await evaluateDeliveryEligibility(sql,{latitude:Number(order.latitude),longitude:Number(order.longitude),quantities,requireInventory:true});
+  const zone=eligibility.candidates.find(candidate=>candidate.vendorId===vendorId&&candidate.eligible);
+  if (!zone) return {ok:false as const,status:409,error:"This vendor is not currently eligible for the customer's address and quantities."};
+  const lines=Object.entries(quantities).filter(([,qty])=>qty>0).map(([product_key,qty])=>({product_key,qty}));
+  const updated=await sql.query<Row>(`with requested as (select * from jsonb_to_recordset($5::jsonb) as x(product_key text,qty integer)),
+    locked as (
+      select i.product_key,r.qty from native_vendor_inventory i join requested r on r.product_key=i.product_key
+      where i.vendor_id=$2 and i.available=true and i.stock_units>=r.qty
+        and exists(select 1 from native_product_catalog p where p.product_key=i.product_key and p.enabled=true)
+      order by i.product_key for update of i
+    ), assigned as (
+      update native_orders set vendor_id=$2,partner_shop=$3,partner_name=$3,partner_phone=$4,
+        delivery_zone_id=$6,delivery_distance_meters=$7,updated_at=now(),status_changed_at=now()
+      where id=$1 and vendor_id is null and status='placed' and (select count(*) from locked)=(select count(*) from requested)
+      returning id
+    ), deducted as (
+      update native_vendor_inventory i set stock_units=i.stock_units-l.qty,updated_at=now()
+      from locked l where i.vendor_id=$2 and i.product_key=l.product_key and exists(select 1 from assigned) returning i.product_key
+    ) select id from assigned`,[orderId,vendorId,String(vendors[0].name),String(vendors[0].phone),JSON.stringify(lines),zone.zoneId,zone.distanceMeters]);
+  if (!updated[0]) return {ok:false as const,status:409,error:"Order or stock changed. Refresh and try again."};
   await sql.query(
     "insert into native_order_events(id,order_id,from_status,to_status,note,actor) values($1,$2,$3,$3,$4,'superadmin')",
     [randomUUID(), orderId, String(current[0].status), "Assigned to " + String(vendors[0].name)],
@@ -1150,7 +1164,7 @@ export async function getSuperAdminDashboard(request: Request) {
   const [orders, vendors, customers, complaints] = await Promise.all([
     sql.query<Row>(
       "select count(*)::int as total, " +
-      "count(*) filter (where status in ('placed','accepted','preparing','out_for_delivery'))::int as open, " +
+      "count(*) filter (where status in ('placed','accepted','preparing','out_for_delivery') and (payment_method<>'razorpay' or payment_status='paid'))::int as open, " +
       "count(*) filter (where status='delivered')::int as delivered, " +
       "coalesce(sum(total_paise) filter (where status='delivered'),0)::bigint as delivered_value, " +
       "count(*) filter (where created_at >= date_trunc('day', now()))::int as today " +

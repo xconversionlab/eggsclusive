@@ -568,6 +568,7 @@ export async function createNativeOrder(request: Request, body: unknown) {
         [assigned.id, prior.productKey, prior.qty],
       );
     }
+    if (typeof err === "object" && err && "code" in err && err.code === "23505") return {ok:false as const,status:409,error:"You already have an unpaid checkout. Continue payment from Orders."};
     throw err;
   }
   await sql.query(
