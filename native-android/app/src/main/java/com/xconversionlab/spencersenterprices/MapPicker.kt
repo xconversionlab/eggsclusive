@@ -332,7 +332,7 @@ fun MapPickerScreen(
             IconButton(onClick = onCancel) { Icon(Icons.Filled.ArrowBack, contentDescription = "Back", tint = Navy) }
             Column(Modifier.weight(1f)) {
                 Text("DELIVERY LOCATION", color = Blue, fontWeight = FontWeight.ExtraBold, fontSize = 9.sp, letterSpacing = 1.5.sp)
-                Text("Pin your doorstep", color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 21.sp)
+                Text("Pin your doorstep · v" + BuildConfig.VERSION_NAME, color = Navy, fontWeight = FontWeight.ExtraBold, fontSize = 21.sp)
             }
         }
         OutlinedButton(onClick = { stopLocation(); searchOpen = true }, modifier = Modifier.fillMaxWidth().height(48.dp)) {
@@ -373,23 +373,19 @@ fun MapPickerScreen(
                     }
                 }
             }
-            Column(
-                Modifier.align(Alignment.TopEnd).padding(8.dp).width(52.dp).clip(RoundedCornerShape(12.dp))
-                    .background(Color.White).border(1.dp, Line, RoundedCornerShape(12.dp)),
-            ) {
-                IconButton(onClick = { stopLocation(); zoom = (zoom + 1).coerceAtMost(19) }, enabled = zoom < 19, modifier = Modifier.size(52.dp)) {
-                    Icon(Icons.Filled.Add, "Zoom in", tint = Navy)
-                }
-                Divider(color = Line)
-                IconButton(onClick = { stopLocation(); zoom = (zoom - 1).coerceAtLeast(5) }, enabled = zoom > 5, modifier = Modifier.size(52.dp)) {
-                    Icon(Icons.Filled.Remove, "Zoom out", tint = Navy)
-                }
-            }
             Surface(Modifier.align(Alignment.BottomEnd).padding(6.dp), color = Color.White.copy(alpha = .92f), shape = RoundedCornerShape(5.dp)) {
                 Text("© OpenStreetMap contributors", fontSize = 9.sp, color = Ink, modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp))
             }
         }
 
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedButton(onClick = { stopLocation(); zoom = (zoom - 1).coerceAtLeast(5) }, enabled = zoom > 5, modifier = Modifier.weight(1f).height(48.dp)) {
+                Icon(Icons.Filled.Remove, "Zoom out"); Text("Zoom out")
+            }
+            OutlinedButton(onClick = { stopLocation(); zoom = (zoom + 1).coerceAtMost(19) }, enabled = zoom < 19, modifier = Modifier.weight(1f).height(48.dp)) {
+                Icon(Icons.Filled.Add, "Zoom in"); Text("Zoom in")
+            }
+        }
         Spacer(Modifier.height(6.dp))
         Text(message, color = Blue, fontSize = 12.sp, maxLines = 3, lineHeight = 16.sp)
         Spacer(Modifier.height(6.dp))

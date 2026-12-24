@@ -139,6 +139,7 @@ type CoverageCheckResult = {
 
 type SuperOrder = {
   id: string;
+  everDeclined?: boolean;
   customerName: string;
   phone: string;
   eggQuantity: number;
@@ -799,7 +800,7 @@ export function SuperAdminApp() {
           .join(" ")
           .toLowerCase()
           .includes(query.trim().toLowerCase());
-        return matchesQuery && (statusFilter === "all" || order.status === statusFilter);
+        return matchesQuery && (statusFilter === "all" || order.status === statusFilter || (statusFilter === "declined" && order.everDeclined));
       }),
     [orders, query, statusFilter],
   );
@@ -1466,7 +1467,7 @@ export function SuperAdminApp() {
                 className="min-h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm"
               >
                 <option value="all">All statuses</option>
-                {["placed", "accepted", "preparing", "out_for_delivery", "delivered", "cancelled"].map((value) => (
+                {["awaiting_payment", "placed", "accepted", "preparing", "out_for_delivery", "delivered", "declined", "cancelled"].map((value) => (
                   <option key={value} value={value}>
                     {value.replaceAll("_", " ")}
                   </option>
@@ -1487,6 +1488,7 @@ export function SuperAdminApp() {
                   </div>
                   <div className="flex items-center gap-2">
                     <Status value={order.status} />
+                    {order.everDeclined ? <span className="text-xs text-amber-700">Declined previously</span> : null}
                     <strong className="text-base tabular-nums">{money(order.totalPaise)}</strong>
                   </div>
                 </div>
@@ -1502,7 +1504,7 @@ export function SuperAdminApp() {
                   <select
                     value={assignment[order.id] ?? ""}
                     onChange={(e) => setAssignment((items) => ({ ...items, [order.id]: e.target.value }))}
-                    disabled={["delivered", "cancelled"].includes(order.status)}
+                    disabled={["delivered", "cancelled", "awaiting_payment"].includes(order.status)}
                     className="min-h-11 rounded-xl border border-slate-200 bg-white px-3 text-sm disabled:bg-slate-100"
                   >
                     <option value="">Select approved vendor…</option>
@@ -1516,7 +1518,7 @@ export function SuperAdminApp() {
                   </select>
                   <ActionButton
                     tone="blue"
-                    disabled={busyId === order.id || !assignment[order.id] || ["delivered", "cancelled"].includes(order.status)}
+                    disabled={busyId === order.id || !assignment[order.id] || ["delivered", "cancelled", "awaiting_payment"].includes(order.status)}
                     onClick={() => assignOrder(order)}
                   >
                     {busyId === order.id ? "Saving…" : order.vendorId ? "Reassign vendor" : "Assign vendor"}

@@ -1,8 +1,10 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomInt, randomUUID, timingSafeEqual } from "node:crypto";
 import { getSql, dbSource } from "./db";
-import { getAuthSecret, getOperationsApiKey, getTwoFactorStatusConfig } from "./config.server";
+import { getAuthSecret, getOperationsApiKey, getTwoFactorStatusConfig, getReservedRazorpayConfig } from "./config.server";
 import { getCustomerSessionWithSql, isSameOriginRequest, requestCustomerOtp, verifyCustomerOtp } from "./customer-otp.server";
 import { evaluateDeliveryEligibility, validateCoordinates } from "./delivery-eligibility.server";
+import { reconcilePendingPrepaid } from "./prepaid.server";
+import { dairyOrderError } from "./order-rules";
 
 type Row = Record<string, unknown>;
 
@@ -33,6 +35,23 @@ function decryptOtp(value: string): string {
   const decipher = createDecipheriv("aes-256-gcm", encryptionKey(), Buffer.from(ivText, "base64url"));
   decipher.setAuthTag(Buffer.from(tagText, "base64url"));
   return Buffer.concat([decipher.update(Buffer.from(ciphertextText, "base64url")), decipher.final()]).toString("utf8");
+}
+
+export function matchesDeliveryOtp(encrypted: string, input: unknown): boolean {
+  if (typeof input !== "string" || !/^\d{6}$/.test(input)) return false;
+  try {
+    const expected = decryptOtp(encrypted);
+    return expected.length === 6 && timingSafeEqual(Buffer.from(expected), Buffer.from(input));
+  } catch { return false; }
+}
+
+export async function validateDeliveryOtp(sql: Awaited<ReturnType<typeof getSql>>, orderId: string, encrypted: string, input: unknown, actor: string) {
+  const attempts = await sql.query<{ count: number }>(
+    "select count(*)::int as count from native_order_events where order_id=$1 and note='Invalid delivery OTP attempt' and created_at > now() - interval '10 minutes'", [orderId]);
+  if (Number(attempts[0]?.count ?? 0) >= 5) return "Too many wrong OTP attempts. Try again in 10 minutes.";
+  if (matchesDeliveryOtp(encrypted, input)) return null;
+  await sql.query("insert into native_order_events(id,order_id,from_status,to_status,note,actor) values($1,$2,'out_for_delivery','out_for_delivery','Invalid delivery OTP attempt',$3)", [randomUUID(), orderId, actor]);
+  return "Enter the correct 6-digit delivery OTP from the customer.";
 }
 
 function requirePersistentDatabase() {
@@ -311,12 +330,12 @@ export async function createNativeOrder(request: Request, body: unknown) {
     typeof value.paymentMethod === "string" && value.paymentMethod.trim()
       ? value.paymentMethod.trim().toLowerCase()
       : "cash_on_delivery";
-  if (requestedPaymentMethod !== "cash_on_delivery") {
-    return {
-      ok: false as const,
-      status: 503,
-      error: "Online payments are disabled pending Razorpay live verification. Use Cash on Delivery.",
-    };
+  if (requestedPaymentMethod !== "razorpay") {
+    return { ok: false as const, status: 400, error: "Prepaid Razorpay orders only. Update the customer app to pay online." };
+  }
+  const paymentConfig = getReservedRazorpayConfig();
+  if (!paymentConfig?.keyId.startsWith("rzp_live_") || !paymentConfig.webhookSecret) {
+    return { ok: false as const, status: 503, error: "Online payment is temporarily unavailable. Please try again later." };
   }
 
   if (!Number.isInteger(eggQuantity) || eggQuantity < 0 || (eggQuantity > 0 && eggQuantity < 10) || eggQuantity > 360) {
@@ -331,6 +350,9 @@ export async function createNativeOrder(request: Request, body: unknown) {
   }
 
   const sql = await getSql();
+  await reconcilePendingPrepaid(sql, customer.id);
+  const existing = await sql.query<Row>("select id from native_orders where customer_id=$1 and payment_method='razorpay' and payment_status='pending' and status='placed' limit 1", [customer.id]);
+  if (existing[0]) return { ok: false as const, status: 409, error: "You have an unpaid checkout. Open Orders to continue payment before placing another order." };
   let address = explicitAddress;
   if (addressId) {
     const savedRows = await sql.query<Row>(
@@ -455,6 +477,26 @@ export async function createNativeOrder(request: Request, body: unknown) {
   }
   const assigned = eligibility.selectedVendor;
 
+  // Prices come from the server-side catalogue, never from the customer request.
+  const eggUnitPricePaise = eggQuantity > 0 ? catalog.egg.unitPricePaise : Math.max(1, catalog.egg.unitPricePaise);
+  const waterCanUnitPricePaise = catalog.water.unitPricePaise;
+  const milkUnitPricePaise = milkQuantity > 0 ? catalog.milk.unitPricePaise : 0;
+  const curdUnitPricePaise = curdQuantity > 0 ? catalog.curd.unitPricePaise : 0;
+  const bottleDepositPaise = waterCanQuantity > 0 && !emptyBottlesToReturn ? waterCanQuantity * 15000 : 0;
+  const floorDeliveryChargePaise = 0;
+  const additionalItemsTotalPaise = additionalLines.reduce((sum, item) => sum + item.lineTotalPaise, 0);
+  const totalPaise =
+    eggQuantity * eggUnitPricePaise + waterCanQuantity * waterCanUnitPricePaise +
+    milkQuantity * milkUnitPricePaise + curdQuantity * curdUnitPricePaise +
+    additionalItemsTotalPaise + bottleDepositPaise + floorDeliveryChargePaise;
+  const dairyPaise = milkQuantity * milkUnitPricePaise + curdQuantity * curdUnitPricePaise +
+    additionalLines.filter(line => ["milk", "curd"].includes(line.productKey)).reduce((sum, line) => sum + line.lineTotalPaise, 0);
+  const dairyError = dairyOrderError(eggQuantity, waterCanQuantity, dairyPaise);
+  if (dairyError) return { ok: false as const, status: 400, error: dairyError };
+  if (totalPaise <= 0) {
+    return { ok: false as const, status: 400, error: "The order total must be greater than zero." };
+  }
+
   // Atomically reserve inventory for every requested SKU before creating the order.
   const reserved: Array<{ productKey: string; qty: number }> = [];
   const requestedLines: Array<{ productKey: string; qty: number }> = [
@@ -492,22 +534,6 @@ export async function createNativeOrder(request: Request, body: unknown) {
     reserved.push(line);
   }
 
-  // Prices come from the server-side catalogue, never from the customer request.
-  const eggUnitPricePaise = eggQuantity > 0 ? catalog.egg.unitPricePaise : Math.max(1, catalog.egg.unitPricePaise);
-  const waterCanUnitPricePaise = catalog.water.unitPricePaise;
-  const milkUnitPricePaise = milkQuantity > 0 ? catalog.milk.unitPricePaise : 0;
-  const curdUnitPricePaise = curdQuantity > 0 ? catalog.curd.unitPricePaise : 0;
-  const bottleDepositPaise = waterCanQuantity > 0 && !emptyBottlesToReturn ? waterCanQuantity * 15000 : 0;
-  const floorDeliveryChargePaise = 0;
-  const additionalItemsTotalPaise = additionalLines.reduce((sum, item) => sum + item.lineTotalPaise, 0);
-  const totalPaise =
-    eggQuantity * eggUnitPricePaise + waterCanQuantity * waterCanUnitPricePaise +
-    milkQuantity * milkUnitPricePaise + curdQuantity * curdUnitPricePaise +
-    additionalItemsTotalPaise + bottleDepositPaise + floorDeliveryChargePaise;
-  if (totalPaise <= 0) {
-    return { ok: false as const, status: 400, error: "The order total must be greater than zero." };
-  }
-
   const orderId = `EG-${new Date().toISOString().slice(2, 10).replace(/-/g, "")}-${randomBytes(3).toString("hex").toUpperCase()}`;
   const deliveryOtp = String(randomInt(100000, 1000000));
   const deliveryInstructions = typeof value.deliveryInstructions === "string"
@@ -522,7 +548,7 @@ export async function createNativeOrder(request: Request, body: unknown) {
          delivery_zone_id, delivery_distance_meters, product_type,
          water_can_quantity, milk_quantity, curd_quantity, milk_unit_price_paise, curd_unit_price_paise,
          bottle_deposit_paise, empty_bottles_to_return, floor_count, floor_delivery_charge_paise, payment_status, additional_items)
-       values ($1,$2,$3,$4,$5,$6,$7,'cash_on_delivery','placed',$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,
+       values ($1,$2,$3,$4,$5,$6,$7,'razorpay','placed',$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,
          'egg',$22,$23,$24,$25,$26,$27,$28,$29,$30,'pending',$31)`,
       [orderId, customer.id, customer.phone, customer.name, eggQuantity, eggUnitPricePaise, totalPaise,
         assigned.id, assigned.name, assigned.name, assigned.phone, encryptOtp(deliveryOtp),
@@ -548,7 +574,7 @@ export async function createNativeOrder(request: Request, body: unknown) {
     "insert into native_order_events (id, order_id, from_status, to_status, note, actor) values ($1,$2,null,'placed',$3,'customer')",
     [randomUUID(), orderId, `Order placed and routed to ${assigned.name} (${assigned.zoneName})`],
   );
-  await dispatchOrderStatusSms(sql, orderId, customer.phone, "placed");
+  // Vendor and customer fulfilment only start after captured payment.
   return {
     ok: true as const,
     order: {
@@ -570,12 +596,12 @@ export async function createNativeOrder(request: Request, body: unknown) {
       floorCount,
       floorDeliveryChargePaise,
       totalPaise,
-      status: "placed",
-      payment: "Cash on delivery",
+      status: "awaiting_payment",
+      payment: "Razorpay · prepaid",
       paymentStatus: "pending",
       partnerName: assigned.name,
       partnerPhone: assigned.phone,
-      deliveryOtp,
+      deliveryOtp: "",
       addressLabel: address.label,
       deliveryInstructions,
       deliveryAddress: [address.line, address.city, address.pincode].join(", "),
@@ -591,8 +617,9 @@ export async function listNativeOrders(request: Request) {
   const customer = await authenticateNativeRequest(request);
   if (!customer) return { ok: false as const, status: 401, error: "Please log in again." };
   const sql = await getSql();
+  await reconcilePendingPrepaid(sql, customer.id);
   const rows = await sql.query<Row>(
-    `select id, created_at, quantity, total_paise, payment_method, payment_status, status,
+    `select id, created_at, quantity, total_paise, payment_method, payment_status, status, vendor_id, additional_items,
             partner_name, partner_phone, delivery_otp_encrypted, address_label,
             address_line, city, pincode, latitude, longitude, coalesce(delivery_instructions, '') as delivery_instructions,
             delivery_distance_meters, product_type, water_can_quantity, milk_quantity, curd_quantity,
@@ -617,7 +644,9 @@ export async function listNativeOrders(request: Request) {
       totalPaise: Number(row.total_paise),
       payment: String(row.payment_method) === "cash_on_delivery" ? "Cash on delivery" : String(row.payment_method),
       paymentStatus: String(row.payment_status ?? "pending"),
-      status: String(row.status),
+      status: row.status === "placed" && row.payment_method === "razorpay" && row.payment_status !== "paid" ? "awaiting_payment"
+        : row.status === "placed" && !row.vendor_id && events.some(event => String(event.note).startsWith("Vendor declined:")) ? "declined"
+        : String(row.status),
       productType: String(row.product_type ?? "egg"),
       eggQuantity: Number(row.quantity),
       waterCanQuantity: Number(row.water_can_quantity ?? 0),
@@ -633,7 +662,7 @@ export async function listNativeOrders(request: Request) {
       refundApplied: Boolean(row.refund_applied),
       partnerName: String(row.partner_name),
       partnerPhone: String(row.partner_phone),
-      deliveryOtp: decryptOtp(String(row.delivery_otp_encrypted)),
+      deliveryOtp: (row.payment_method === "cash_on_delivery" || row.payment_status === "paid") && row.vendor_id && !["cancelled", "delivered"].includes(String(row.status)) ? decryptOtp(String(row.delivery_otp_encrypted)) : "",
       addressLabel: String(row.address_label),
       deliveryInstructions: String(row.delivery_instructions ?? ""),
       deliveryDistanceMeters: row.delivery_distance_meters === null ? null : Number(row.delivery_distance_meters),
@@ -886,8 +915,8 @@ export async function updateNativeOrderStatus(orderId: string, request: Request,
   const allowed = new Set(["accepted", "preparing", "out_for_delivery", "delivered", "cancelled"]);
   if (!allowed.has(status)) return { ok: false as const, status: 400, error: "Unsupported status." };
   const sql = await getSql();
-  const current = await sql.query<{ status: string; payment_status: string; customer_id: string; total_paise: number }>(
-    "select status, payment_status, customer_id, total_paise from native_orders where id = $1 limit 1",
+  const current = await sql.query<{ status: string; payment_status: string; payment_method: string; delivery_otp_encrypted: string; customer_id: string; total_paise: number }>(
+    "select status, payment_status, payment_method, delivery_otp_encrypted, customer_id, total_paise from native_orders where id = $1 limit 1",
     [orderId],
   );
   if (!current[0]) return { ok: false as const, status: 404, error: "Order not found." };
@@ -896,6 +925,14 @@ export async function updateNativeOrderStatus(orderId: string, request: Request,
   }
   if (current[0].status === "delivered") {
     return { ok: false as const, status: 409, error: "A delivered order cannot be cancelled or moved backwards." };
+  }
+  if (current[0].payment_method === "razorpay" && current[0].payment_status !== "paid") {
+    return { ok: false as const, status: 409, error: "Awaiting verified prepaid payment." };
+  }
+  if (status === "delivered") {
+    if (current[0].status !== "out_for_delivery") return { ok: false as const, status: 409, error: "Order must be out for delivery." };
+    const issue = await validateDeliveryOtp(sql, orderId, current[0].delivery_otp_encrypted, value.deliveryOtp, "operations");
+    if (issue) return { ok: false as const, status: 400, error: issue };
   }
   const note = typeof value.note === "string" ? value.note.trim().slice(0, 240) : "";
   const updated = await sql.query<{ customer_phone: string }>(

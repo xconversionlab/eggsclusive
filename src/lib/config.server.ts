@@ -91,7 +91,7 @@ export type ConfigHealth = {
   orderStatusSmsConfigured: boolean;
   razorpayConfigured: boolean;
   razorpayWebhookConfigured: boolean;
-  onlinePaymentsEnabled: false;
+  onlinePaymentsEnabled: boolean;
   warnings: string[];
 };
 
@@ -140,7 +140,7 @@ export function getConfigHealth(): ConfigHealth {
     orderStatusSmsConfigured,
     razorpayConfigured,
     razorpayWebhookConfigured,
-    onlinePaymentsEnabled: false,
+    onlinePaymentsEnabled: Boolean(getReservedRazorpayConfig()?.keyId.startsWith("rzp_live_") && razorpayWebhookConfigured),
     warnings,
   };
 }

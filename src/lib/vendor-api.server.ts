@@ -1,9 +1,10 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { getSql, dbSource, type Sql } from "./db";
 import { isSuperAdminRequest } from "./superadmin-auth.server";
-import { requestPhoneOtp, verifyPhoneOtp, tokenDigest, dispatchOrderStatusSms } from "./native-api.server";
+import { requestPhoneOtp, verifyPhoneOtp, tokenDigest, dispatchOrderStatusSms, validateDeliveryOtp } from "./native-api.server";
 import { isSameOriginRequest, normalizeIndianPhone } from "./customer-otp.server";
 import { evaluateDeliveryEligibility, validateCoordinates } from "./delivery-eligibility.server";
+import { reconcilePendingPrepaid } from "./prepaid.server";
 
 type Row = Record<string, unknown>;
 export type Vendor = {
@@ -240,12 +241,14 @@ export async function listVendorOrders(request: Request) {
   const auth = await authenticateVendor(request);
   if (!auth) return { ok: false as const, status: 401, error: "Vendor session expired. Sign in again." };
   const sql = await getSql();
+  await reconcilePendingPrepaid(sql, auth.vendor.id, "vendor");
   const rows = await sql.query<Row>(
     "select id,customer_name,customer_phone,quantity,unit_price_paise,water_can_quantity,milk_quantity,curd_quantity," +
     "milk_unit_price_paise,curd_unit_price_paise,bottle_deposit_paise,additional_items,empty_bottles_to_return,total_paise," +
     "payment_method,payment_status,status,address_label,address_line,city,pincode,latitude,longitude," +
     "coalesce(delivery_instructions,'') as delivery_instructions,delivery_distance_meters,created_at,status_changed_at " +
-    "from native_orders where vendor_id=$1 order by created_at desc limit 250",
+    ",vendor_id, exists(select 1 from native_order_events e where e.order_id=native_orders.id and e.actor='vendor:'||$1 and e.note like 'Vendor declined:%') as declined_by_vendor " +
+    "from native_orders where (vendor_id=$1 or exists(select 1 from native_order_events e where e.order_id=native_orders.id and e.actor='vendor:'||$1 and e.note like 'Vendor declined:%')) and (payment_method<>'razorpay' or payment_status='paid') order by created_at desc limit 250",
     [auth.vendor.id],
   );
   return {
@@ -272,7 +275,7 @@ export async function listVendorOrders(request: Request) {
         totalPaise: Number(row.total_paise ?? 0),
         paymentMethod: String(row.payment_method),
         paymentStatus: String(row.payment_status),
-        status: String(row.status),
+        status: row.vendor_id !== auth.vendor.id && row.declined_by_vendor ? "declined" : String(row.status),
         addressLabel: String(row.address_label),
         addressLine: String(row.address_line),
         city: String(row.city),
@@ -303,11 +306,12 @@ export async function updateVendorOrderStatus(orderId: string, request: Request,
   const note = typeof value.note === "string" ? value.note.trim().slice(0, 240) : "";
   const sql = await getSql();
   const current = await sql.query<Row>(
-    "select status,payment_status,payment_method,customer_phone from native_orders where id=$1 and vendor_id=$2 limit 1",
+    "select status,payment_status,payment_method,customer_phone,delivery_otp_encrypted from native_orders where id=$1 and vendor_id=$2 limit 1",
     [orderId, auth.vendor.id],
   );
   if (!current[0]) return { ok: false as const, status: 404, error: "Order was not found for this vendor." };
   const previous = String(current[0].status);
+  if (current[0].payment_method === "razorpay" && current[0].payment_status !== "paid") return { ok:false as const,status:409,error:"Awaiting verified prepaid payment." };
 
   if (status === "rejected") {
     if (previous !== "placed") return { ok: false as const, status: 409, error: "Only a new order can be declined." };
@@ -340,7 +344,7 @@ export async function updateVendorOrderStatus(orderId: string, request: Request,
       "insert into native_order_events(id,order_id,from_status,to_status,note,actor) values($1,$2,'placed','placed',$3,$4)",
       [randomUUID(), orderId, "Vendor declined: " + reason, "vendor:" + auth.vendor.id],
     );
-    return { ok: true as const, orderId, status: "placed", assignmentReleased: true };
+    return { ok: true as const, orderId, status: "declined", assignmentReleased: true };
   }
 
   const nextByCurrent: Record<string, string> = {
@@ -348,6 +352,10 @@ export async function updateVendorOrderStatus(orderId: string, request: Request,
   };
   if (nextByCurrent[previous] !== status) {
     return { ok: false as const, status: 409, error: "This order cannot move to that status. Refresh to see the latest state." };
+  }
+  if (status === "delivered") {
+    const issue = await validateDeliveryOtp(sql, orderId, String(current[0].delivery_otp_encrypted), value.deliveryOtp, "vendor:" + auth.vendor.id);
+    if (issue) return {ok:false as const,status:400,error:issue};
   }
   if (status === "delivered" && String(current[0].payment_method) === "cash_on_delivery" &&
       value.cashCollected !== true && value.cashCollected !== false) {
@@ -1118,8 +1126,9 @@ export async function assignSuperAdminOrder(request: Request, orderId: string, b
   const sql = await getSql();
   const vendors = await sql.query<Row>("select id,name,phone from native_vendors where id=$1 and status='approved' limit 1", [vendorId]);
   if (!vendors[0]) return { ok: false as const, status: 404, error: "Approved vendor not found." };
-  const current = await sql.query<Row>("select status,vendor_id from native_orders where id=$1 limit 1", [orderId]);
+  const current = await sql.query<Row>("select status,vendor_id,payment_method,payment_status from native_orders where id=$1 limit 1", [orderId]);
   if (!current[0]) return { ok: false as const, status: 404, error: "Order not found." };
+  if (current[0].payment_method === "razorpay" && current[0].payment_status !== "paid") return {ok:false as const,status:409,error:"Unpaid orders cannot be assigned."};
   if (["cancelled", "delivered"].includes(String(current[0].status))) return { ok: false as const, status: 409, error: "Completed or cancelled orders cannot be reassigned." };
   const updated = await sql.query<Row>(
     "update native_orders set vendor_id=$2,partner_shop=$3,partner_name=$3,partner_phone=$4,updated_at=now() " +
@@ -1188,7 +1197,7 @@ export async function listSuperAdminOrders(request: Request) {
     "o.milk_quantity,o.curd_quantity,o.milk_unit_price_paise,o.curd_unit_price_paise,o.bottle_deposit_paise,o.additional_items," +
     "o.total_paise,o.payment_method,o.payment_status,o.status,o.partner_shop,o.partner_name,o.partner_phone," +
     "o.address_label,o.address_line,o.city,o.pincode,o.latitude,o.longitude,o.created_at,o.status_changed_at,o.vendor_id," +
-    "v.name as assigned_vendor_name " +
+    "v.name as assigned_vendor_name, exists(select 1 from native_order_events e where e.order_id=o.id and e.note like 'Vendor declined:%') as ever_declined " +
     "from native_orders o left join native_vendors v on v.id=o.vendor_id " +
     "order by o.created_at desc limit 300",
   );
@@ -1202,7 +1211,8 @@ export async function listSuperAdminOrders(request: Request) {
       curdUnitPricePaise: Number(row.curd_unit_price_paise ?? 0), bottleDepositPaise: Number(row.bottle_deposit_paise ?? 0),
       additionalItems: Array.isArray(row.additional_items) ? row.additional_items : (typeof row.additional_items === "string" ? JSON.parse(row.additional_items) : []),
       totalPaise: Number(row.total_paise ?? 0), paymentMethod: String(row.payment_method ?? ""),
-      paymentStatus: String(row.payment_status ?? "pending"), status: String(row.status ?? ""),
+      paymentStatus: String(row.payment_status ?? "pending"), status: row.status === "placed" && row.payment_method === "razorpay" && row.payment_status !== "paid" ? "awaiting_payment" : row.status === "placed" && !row.vendor_id && row.ever_declined ? "declined" : String(row.status ?? ""),
+      everDeclined: Boolean(row.ever_declined),
       partnerShop: String(row.partner_shop ?? ""), partnerName: String(row.partner_name ?? ""),
       partnerPhone: String(row.partner_phone ?? ""), addressLabel: String(row.address_label ?? "Home"),
       deliveryAddress: [row.address_line, row.city, row.pincode].filter(Boolean).map(String).join(", "),

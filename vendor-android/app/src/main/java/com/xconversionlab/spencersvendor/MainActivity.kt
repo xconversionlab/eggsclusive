@@ -250,12 +250,13 @@ private fun VendorApp() {
             TokenVault.clear(context); token = ""; vendor = null; orders = emptyList(); stock = emptyList()
         }
     }
-    suspend fun updateOrder(order: VendorOrder, status: String, cashCollected: Boolean? = null) {
+    suspend fun updateOrder(order: VendorOrder, status: String, cashCollected: Boolean? = null, deliveryOtp: String? = null) {
         saving = true; error = ""
         try {
             withContext(Dispatchers.IO) {
                 val body = JSONObject().put("status", status)
                 if (cashCollected != null) body.put("cashCollected", cashCollected)
+                if (deliveryOtp != null) body.put("deliveryOtp", deliveryOtp)
                 api("/api/vendor/orders/" + order.id + "/status", "POST", body, token)
             }
             message = when (status) {
@@ -368,21 +369,31 @@ private fun VendorApp() {
     }
 
     deliveryOrder?.let { order ->
+        var otp by remember(order.id) { mutableStateOf("") }
+        var cashReceived by remember(order.id) { mutableStateOf(false) }
         AlertDialog(
             onDismissRequest = { deliveryOrder = null },
-            title = { Text("Confirm delivery") },
-            text = { Text("Was cash collected for order " + order.id + "? Total: " + money(order.totalPaise)) },
+            title = { Text("Verify delivery OTP") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("Ask the customer for the 6-digit OTP at their doorstep.")
+                    OutlinedTextField(otp, { otp = it.filter(Char::isDigit).take(6) }, label = { Text("Delivery OTP") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true)
+                    if (order.paymentMethod == "cash_on_delivery") {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Checkbox(cashReceived, { cashReceived = it })
+                            Text("Legacy cash order: cash collected")
+                        }
+                    }
+                }
+            },
             confirmButton = {
-                TextButton(onClick = { deliveryOrder = null; scope.launch { updateOrder(order, "delivered", true) } }) {
-                    Text("Cash collected")
-                }
+                TextButton(enabled = otp.length == 6 && !saving, onClick = {
+                    deliveryOrder = null
+                    scope.launch { updateOrder(order, "delivered", if (order.paymentMethod == "cash_on_delivery") cashReceived else null, otp) }
+                }) { Text("Verify and deliver") }
             },
-            dismissButton = {
-                Row {
-                    TextButton(onClick = { deliveryOrder = null; scope.launch { updateOrder(order, "delivered", false) } }) { Text("Not collected") }
-                    TextButton(onClick = { deliveryOrder = null }) { Text("Back") }
-                }
-            },
+            dismissButton = { TextButton(onClick = { deliveryOrder = null }) { Text("Cancel") } },
         )
     }
 }
@@ -512,6 +523,8 @@ private fun OrdersScreen(
     orders: List<VendorOrder>, active: Int, fresh: Int, delivered: Int,
     busy: Boolean, onAction: (VendorOrder, String) -> Unit,
 ) {
+    var declinedOnly by rememberSaveable { mutableStateOf(false) }
+    val visible = orders.filter { (it.status == "declined") == declinedOnly }
     Column(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
             Text("Order overview", color = Navy, fontSize = 24.sp, fontWeight = FontWeight.Bold)
@@ -522,7 +535,11 @@ private fun OrdersScreen(
             Metric("Active", active.toString(), Modifier.weight(1f))
             Metric("Delivered", delivered.toString(), Modifier.weight(1f))
         }
-        if (orders.isEmpty()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FilterChip(selected = !declinedOnly, onClick = { declinedOnly = false }, label = { Text("Assigned") })
+            FilterChip(selected = declinedOnly, onClick = { declinedOnly = true }, label = { Text("Declined (${orders.count { it.status == "declined" }})") })
+        }
+        if (visible.isEmpty()) {
             Column(Modifier.fillMaxWidth().padding(30.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                 Text("No assigned orders yet", color = Navy, fontWeight = FontWeight.Bold, fontSize = 18.sp)
                 Text("Orders assigned to your shop will appear here.", color = Muted, fontSize = 13.sp)
@@ -530,8 +547,8 @@ private fun OrdersScreen(
         } else {
             Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                orders.forEach { order ->
-                    OrderCard(order, busy, onAction)
+                visible.forEach { order ->
+                    key(order.id) { OrderCard(order, busy, onAction) }
                 }
                 Spacer(Modifier.height(16.dp))
             }
@@ -591,6 +608,7 @@ private fun OrderCard(order: VendorOrder, busy: Boolean, onAction: (VendorOrder,
                 "preparing" -> Button(onClick = { onAction(order, "out_for_delivery") }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Out for delivery") }
                 "out_for_delivery" -> Button(onClick = { onAction(order, "delivered") }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("Mark delivered") }
                 "delivered" -> Text("Order completed", color = Green, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                "declined" -> Text("Declined · awaiting reassignment", color = Red, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                 "cancelled" -> Text("Order cancelled", color = Red, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
             }
         }

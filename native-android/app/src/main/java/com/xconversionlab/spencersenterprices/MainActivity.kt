@@ -275,6 +275,19 @@ private fun SpencersApp() {
         prefs.edit().putInt("wallet_balance", nextBalance).apply()
         saveWallet(prefs, walletEntries)
     }
+    suspend fun openPrepaidCheckout(orderId: String) {
+        val result = withContext(Dispatchers.IO) {
+            nativeApiRequest("/api/native/payments/razorpay/order", "POST", JSONObject().put("orderId", orderId), sessionToken)
+        }
+        if (result.optString("paymentStatus") == "paid") {
+            snackbar.showSnackbar("Payment confirmed. Your order will refresh shortly.")
+            return
+        }
+        val url = android.net.Uri.parse(result.optString("paymentUrl"))
+        if (url.scheme != "https" || url.host !in listOf("rzp.io", "razorpay.com", "rzp.in")) error("Invalid payment link.")
+        context.startActivity(Intent(Intent.ACTION_VIEW, url))
+    }
+
     fun placeOrder() {
         if (placingOrder) return
         orderError = ""
@@ -299,6 +312,11 @@ private fun SpencersApp() {
         val additionalTotal = selectedAdditional.sumOf { product -> (additionalQuantities[product.productKey] ?: 0) * product.unitPricePaise }
         val bottleDeposit = if (waterCanIncluded && noEmptyBottles) waterQuantity * 15000 else 0
         val estimatedTotal = eggTotal + waterTotal + additionalTotal + bottleDeposit
+        val dairyTotal = selectedAdditional.filter { it.productKey in setOf("milk", "curd") }.sumOf { (additionalQuantities[it.productKey] ?: 0) * it.unitPricePaise }
+        if (eggQuantity == 0 && !waterCanIncluded && dairyTotal in 1 until 99900) {
+            orderError = "Add eggs or water, or order milk/curd worth at least ₹999."
+            return
+        }
 
         placingOrder = true
         scope.launch {
@@ -314,6 +332,7 @@ private fun SpencersApp() {
                     .put("latitude", profile.latitude)
                     .put("longitude", profile.longitude)
                 val requestBody = JSONObject()
+                    .put("paymentMethod", "razorpay")
                     .put("eggQuantity", eggQuantity)
                     .put("waterCanQuantity", if (waterCanIncluded) waterQuantity else 0)
                     .put("milkQuantity", 0)
@@ -341,9 +360,9 @@ private fun SpencersApp() {
                     createdAt = now,
                     quantity = remote.optInt("eggQuantity", remote.optInt("quantity", eggQuantity)),
                     slot = "",
-                    payment = remote.optString("payment", "Cash on delivery"),
+                    payment = remote.optString("payment", "Razorpay · prepaid"),
                     totalPaise = total,
-                    status = "Order placed",
+                    status = "Awaiting payment",
                     partnerName = remote.optString("partnerName"),
                     partnerPhone = remote.optString("partnerPhone"),
                     deliveryOtp = remote.optString("deliveryOtp"),
@@ -376,7 +395,8 @@ private fun SpencersApp() {
                 saveOrders(prefs, orders)
                 tab = MainTab.Status
                 historyPage = "orders"
-                snackbar.showSnackbar("Order " + orderId + " placed. Track updates in Status.")
+                eggQuantity = 0; waterCanIncluded = false; additionalQuantities = emptyMap()
+                openPrepaidCheckout(orderId)
             } catch (error: Exception) {
                 orderError = error.message ?: "Could not place the order. Please try again."
                 snackbar.showSnackbar(orderError)
@@ -546,10 +566,10 @@ private fun SpencersApp() {
                         val item = remoteOrders.optJSONObject(index) ?: return@mapNotNull null
                         val rawStatus = item.optString("status")
                         val displayStatus = when (rawStatus) {
+                            "awaiting_payment" -> "Awaiting payment"
+                            "declined" -> "Declined"
                             "placed" -> "Order placed"
-                            "accepted" -> "Partner allocated"
-                            "preparing" -> "Preparing"
-                            "out_for_delivery" -> "Out for delivery"
+                            "accepted", "preparing", "out_for_delivery" -> "Pending"
                             "delivered" -> "Delivered"
                             "cancelled" -> "Cancelled"
                             else -> rawStatus
@@ -702,7 +722,13 @@ private fun SpencersApp() {
                         shareMessage(context, "Partner with Spencer's Enterprises", "I would like to partner with Spencer's Enterprises.\nName: " + name + "\nPhone: " + phone)
                     },
                 )
-                MainTab.Status -> ActivityScreen(historyPage, { historyPage = it }, orders, walletBalance, walletEntries)
+                MainTab.Status -> ActivityScreen(historyPage, { historyPage = it }, orders, walletBalance, walletEntries, onPay = { id ->
+                    if (!placingOrder) scope.launch {
+                        placingOrder = true
+                        try { openPrepaidCheckout(id) } catch (e: Exception) { snackbar.showSnackbar(e.message ?: "Payment unavailable. Try again.") }
+                        finally { placingOrder = false }
+                    }
+                }, paying = placingOrder)
                 MainTab.Profile -> ProfileScreen(
                     profile, { profile = it },
                     { next -> saveProfile(next) },
@@ -948,7 +974,7 @@ private fun OrderScreen(
             BrandMark(48.dp)
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
-                Text("SPENCER'S ENTERPRISES", color = Blue, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
+                Text("SPENCER'S ENTERPRISES · v" + BuildConfig.VERSION_NAME, color = Blue, fontSize = 10.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
                 Text("Daily essentials", color = Navy, fontSize = 25.sp, fontWeight = FontWeight.Bold)
             }
         }
@@ -1071,7 +1097,7 @@ private fun OrderScreen(
                 if (waterCanIncluded && floorCharge > 0) ProductSummaryRow("Floor delivery charge", floorCharge)
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("Payment method", color = Color.White.copy(alpha = .78f), fontSize = 12.sp, modifier = Modifier.weight(1f))
-                    Text("Cash on delivery", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text("Razorpay · Prepaid", color = Color.White, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                 }
                 Divider(color = Color.White.copy(alpha = .22f))
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1087,7 +1113,7 @@ private fun OrderScreen(
             shape = RoundedCornerShape(17.dp),
             colors = ButtonDefaults.buttonColors(containerColor = Navy),
         ) {
-            Text(if (placingOrder) "Placing order…" else if (hasSelectedProducts) "Place order · " + money(total) else "Add items to continue", fontWeight = FontWeight.Bold, fontSize = 15.sp)
+            Text(if (placingOrder) "Starting payment…" else if (hasSelectedProducts) "Pay online · " + money(total) else "Add items to continue", fontWeight = FontWeight.Bold, fontSize = 15.sp)
             Icon(Icons.Filled.ArrowForward, null, modifier = Modifier.padding(start = 9.dp))
         }
         if (orderError.isNotBlank()) {
@@ -1096,7 +1122,7 @@ private fun OrderScreen(
                     fontSize = 13.sp, modifier = Modifier.padding(12.dp))
             }
         }
-        Text("Pay the delivery partner in cash when your order arrives. No online payment is taken in this app.", color = Muted, fontSize = 10.sp, lineHeight = 15.sp)
+        Text("Prepaid orders only. Pay securely with Razorpay; delivery starts after payment confirmation.", color = Muted, fontSize = 10.sp, lineHeight = 15.sp)
     }
 
     if (partnerDialog) {
@@ -1144,6 +1170,8 @@ private fun ActivityScreen(
     orders: List<CustomerOrder>,
     walletBalance: Int,
     walletEntries: List<WalletTransaction>,
+    onPay: (String) -> Unit,
+    paying: Boolean,
 ) {
     Column(
         Modifier.fillMaxSize().verticalScroll(rememberScrollState()).imePadding().padding(horizontal = 16.dp, vertical = 16.dp),
@@ -1163,13 +1191,13 @@ private fun ActivityScreen(
                 EmptyState("🧺", "No orders yet", "Your order, delivery partner and delivery OTP will appear here.")
             } else orders.forEach { order ->
                 val cancelled = order.status.equals("Cancelled", true) || order.status.equals("cancelled", true)
-                val stageNames = listOf("Order placed", "Delivery partner assigned", "Preparing", "Out for delivery", "Delivered")
+                val awaitingPayment = order.status.equals("Awaiting payment", true)
+                val declined = order.status.equals("Declined", true)
+                val stageNames = listOf("Order placed", "Pending", "Delivered")
                 val stage = when (order.status.lowercase(Locale.US)) {
-                    "order placed", "placed" -> if (order.partnerName.isNotBlank()) 1 else 0
-                    "accepted", "partner allocated", "partner accepted" -> 1
-                    "preparing" -> 2
-                    "out_for_delivery", "out for delivery" -> 3
-                    "delivered" -> 4
+                    "order placed", "placed" -> 0
+                    "pending", "accepted", "partner allocated", "partner accepted", "preparing", "out_for_delivery", "out for delivery" -> 1
+                    "delivered" -> 2
                     else -> -1
                 }
                 Card(
@@ -1185,12 +1213,12 @@ private fun ActivityScreen(
                                 Text(formatDate(order.createdAt), color = Muted, fontSize = 10.sp)
                             }
                             Surface(
-                                color = if (stage == 4) Color(0xFFE7F6EF) else if (cancelled) Color(0xFFFFEDEC) else PaleBlue,
+                                color = if (stage == 2) Color(0xFFE7F6EF) else if (cancelled) Color(0xFFFFEDEC) else PaleBlue,
                                 shape = RoundedCornerShape(50),
                             ) {
                                 Text(
                                     order.status,
-                                    color = if (stage == 4) Green else if (cancelled) Color(0xFFB42318) else Blue,
+                                    color = if (stage == 2) Green else if (cancelled) Color(0xFFB42318) else Blue,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 10.sp,
                                     modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
@@ -1212,11 +1240,16 @@ private fun ActivityScreen(
                             }
                             Text(money(order.totalPaise), color = Navy, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                         }
-                        Text(order.payment.ifBlank { "Cash on delivery" }, color = Muted, fontSize = 10.sp)
+                        Text(order.payment.ifBlank { "Razorpay · prepaid" }, color = Muted, fontSize = 10.sp)
                         if ((order.productType == "water_can" || order.waterCanQuantity > 0) && order.bottleDepositPaise > 0) {
                             Text("Bottle deposit included: ${money(order.bottleDepositPaise)}", color = Muted, fontSize = 10.sp)
                         }
-                        if (cancelled) {
+                        if (awaitingPayment) {
+                            Text("Waiting for Razorpay payment. Your order has not been sent to the vendor.", color = Muted, fontSize = 12.sp)
+                            Button(onClick = { onPay(order.id) }, enabled = !paying, modifier = Modifier.fillMaxWidth()) { Text("Continue payment / refresh") }
+                        } else if (declined) {
+                            Text("The delivery partner declined your order. Spencer’s team will review and reassign it.", color = Color(0xFFB42318), fontSize = 12.sp)
+                        } else if (cancelled) {
                             Text(
                                 if (order.refundApplied) "Cancelled by the business · refund credited to your wallet."
                                 else "Cancelled by the business. Any eligible captured payment will be credited to your wallet.",
@@ -1251,7 +1284,7 @@ private fun ActivityScreen(
                             } else {
                                 Text("Spencer's team will assign your delivery partner. Details will appear here.", color = Muted, fontSize = 11.sp, lineHeight = 15.sp)
                             }
-                            if (order.deliveryOtp.isNotBlank() && stage in 0..3) {
+                            if (order.deliveryOtp.isNotBlank() && stage in 0..1) {
                                 Card(colors = CardDefaults.cardColors(containerColor = PaleBlue), shape = RoundedCornerShape(14.dp)) {
                                     Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                                         Text("DELIVERY OTP", color = Blue, fontSize = 9.sp, fontWeight = FontWeight.Bold, letterSpacing = 1.2.sp)
