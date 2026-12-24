@@ -3,13 +3,10 @@ import { dbSource, getSql } from "./db";
 import { getReservedRazorpayConfig } from "./config.server";
 import { evaluateDeliveryEligibility } from "./delivery-eligibility.server";
 import { authenticateNativeRequest } from "./native-api.server";
+import { startPrepaidLink, syncPrepaidWebhook } from "./prepaid.server";
 
-/**
- * Online Razorpay payments remain disabled until live order creation,
- * checkout signature verification, and webhook verification pass end-to-end QA.
- * Cash on delivery remains active.
- */
-export const RAZORPAY_PAYMENTS_ENABLED = false;
+/** Live configuration gate; checkout independently validates the key and webhook secret. */
+export const RAZORPAY_PAYMENTS_ENABLED = Boolean(getReservedRazorpayConfig()?.keyId.startsWith("rzp_live_") && getReservedRazorpayConfig()?.webhookSecret);
 
 function requirePersistentDatabase() {
   if (dbSource !== "neon") {
@@ -134,153 +131,19 @@ export async function verifyOrderEligibilityBeforePayment(
 
 export async function createRazorpayOrderForCustomer(request: Request, body: unknown) {
   requirePersistentDatabase();
-  const customer = await authenticateNativeRequest(request);
-  if (!customer) {
-    return { ok: false as const, status: 401, error: "Please log in again." };
-  }
-  if (!RAZORPAY_PAYMENTS_ENABLED) {
-    return {
-      ok: false as const,
-      status: 503,
-      error: "Online payments are currently disabled pending Razorpay live verification. Use Cash on Delivery.",
-    };
-  }
-
-  const config = getReservedRazorpayConfig();
-  if (!config || !config.webhookSecret) {
-    return { ok: false as const, status: 503, error: "Razorpay server configuration is incomplete." };
-  }
-  if (!body || typeof body !== "object" || Array.isArray(body)) {
-    return { ok: false as const, status: 400, error: "Invalid payment order request." };
-  }
-  const orderId = typeof (body as Record<string, unknown>).orderId === "string"
-    ? String((body as Record<string, unknown>).orderId).trim()
-    : "";
-  if (!orderId) {
-    return { ok: false as const, status: 400, error: "Missing orderId." };
-  }
-
-  const sql = await getSql();
-  const verification = await verifyOrderEligibilityBeforePayment(sql, orderId, customer.id);
-  if (!verification.ok) {
-    return verification;
-  }
-  const order = verification.order;
-
-  if (order.razorpay_order_id) {
-    return {
-      ok: true as const,
-      keyId: config.keyId,
-      razorpayOrderId: order.razorpay_order_id,
-      amountPaise: Number(order.total_paise),
-      currency: "INR",
-    };
-  }
-
-  const response = await fetch("https://api.razorpay.com/v1/orders", {
-    method: "POST",
-    headers: {
-      Authorization: "Basic " + Buffer.from(`${config.keyId}:${config.keySecret}`).toString("base64"),
-      "Content-Type": "application/json",
-      Accept: "application/json",
-    },
-    body: JSON.stringify({
-      amount: Number(order.total_paise),
-      currency: "INR",
-      receipt: order.id,
-      notes: { orderId: order.id, customerId: customer.id },
-    }),
-    signal: AbortSignal.timeout(12000),
-  });
-  const payload = (await response.json().catch(() => ({}))) as { id?: string; amount?: number; currency?: string };
-  if (!response.ok || !payload.id) {
-    return { ok: false as const, status: 502, error: "Could not initialize Razorpay payment order." };
-  }
-
-  await sql.query(
-    "update native_orders set razorpay_order_id = $2, updated_at = now() where id = $1 and razorpay_order_id is null",
-    [order.id, payload.id],
-  );
-  return {
-    ok: true as const,
-    keyId: config.keyId,
-    razorpayOrderId: payload.id,
-    amountPaise: Number(payload.amount ?? order.total_paise),
-    currency: String(payload.currency ?? "INR"),
-  };
+  const customer=await authenticateNativeRequest(request);
+  if (!customer) return {ok:false as const,status:401,error:"Please log in again."};
+  const orderId=body && typeof body==="object" && "orderId" in body && typeof body.orderId==="string" ? body.orderId : "";
+  if (!orderId) return {ok:false as const,status:400,error:"Missing order ID."};
+  return startPrepaidLink(await getSql(),customer.id,orderId);
 }
 
 export async function verifyRazorpayPaymentForCustomer(request: Request, body: unknown) {
-  requirePersistentDatabase();
-  const customer = await authenticateNativeRequest(request);
-  if (!customer) {
-    return { ok: false as const, status: 401, error: "Please log in again." };
-  }
-  if (!RAZORPAY_PAYMENTS_ENABLED) {
-    return {
-      ok: false as const,
-      status: 503,
-      error: "Online payments are currently disabled pending Razorpay live verification.",
-    };
-  }
-  const config = getReservedRazorpayConfig();
-  if (!config) {
-    return { ok: false as const, status: 503, error: "Razorpay server configuration is incomplete." };
-  }
-  if (!body || typeof body !== "object" || Array.isArray(body)) {
-    return { ok: false as const, status: 400, error: "Invalid payment verification payload." };
-  }
-
-  const value = body as Record<string, unknown>;
-  const orderId = typeof value.orderId === "string" ? value.orderId.trim() : "";
-  const razorpayOrderId = typeof value.razorpayOrderId === "string" ? value.razorpayOrderId.trim() : "";
-  const razorpayPaymentId = typeof value.razorpayPaymentId === "string" ? value.razorpayPaymentId.trim() : "";
-  const razorpaySignature = typeof value.razorpaySignature === "string" ? value.razorpaySignature.trim() : "";
-  if (!orderId || !razorpayOrderId || !razorpayPaymentId || !razorpaySignature) {
-    return { ok: false as const, status: 400, error: "Missing Razorpay payment confirmation fields." };
-  }
-
-  if (
-    !verifyRazorpayPaymentSignature({
-      razorpayOrderId,
-      razorpayPaymentId,
-      razorpaySignature,
-      keySecret: config.keySecret,
-    })
-  ) {
-    return { ok: false as const, status: 400, error: "Payment signature verification failed." };
-  }
-
-  const sql = await getSql();
-  const updated = await sql.query<{ id: string }>(
-    `update native_orders
-        set payment_method = 'razorpay',
-            payment_status = 'paid',
-            razorpay_payment_id = $3,
-            paid_at = coalesce(paid_at, now()),
-            updated_at = now()
-      where id = $1
-        and customer_id = $2
-        and razorpay_order_id = $4
-        and status <> 'cancelled'
-      returning id`,
-    [orderId, customer.id, razorpayPaymentId, razorpayOrderId],
-  );
-  if (!updated[0]) {
-    return { ok: false as const, status: 404, error: "Matching Razorpay order was not found." };
-  }
-  return { ok: true as const, orderId, paymentStatus: "paid" as const };
+  return createRazorpayOrderForCustomer(request,body);
 }
 
 export async function processRazorpayWebhook(request: Request, rawBody: string) {
   requirePersistentDatabase();
-  if (!RAZORPAY_PAYMENTS_ENABLED) {
-    return {
-      ok: false as const,
-      status: 503,
-      error: "Online payments are disabled pending Razorpay live verification.",
-    };
-  }
   const config = getReservedRazorpayConfig();
   if (!config?.webhookSecret) {
     return { ok: false as const, status: 503, error: "Razorpay webhook secret is not configured." };
@@ -295,6 +158,7 @@ export async function processRazorpayWebhook(request: Request, rawBody: string) 
     payload?: {
       payment?: { entity?: { id?: string; order_id?: string; amount?: number; status?: string } };
       order?: { entity?: { id?: string; receipt?: string; amount_paid?: number } };
+      payment_link?: { entity?: { id?: string; reference_id?: string } };
     };
   };
   try {
@@ -313,6 +177,11 @@ export async function processRazorpayWebhook(request: Request, rawBody: string) 
   const razorpayPaymentId = paymentEntity?.id ?? null;
 
   const sql = await getSql();
+  const paymentLink=event.payload?.payment_link?.entity;
+  if (eventType.startsWith("payment_link.") && paymentLink?.id && paymentLink.reference_id) {
+    // Reconcile via authenticated provider API before recording success, so failed events can retry.
+    await syncPrepaidWebhook(sql, paymentLink.reference_id, paymentLink.id);
+  }
   const isNewEvent = await recordIdempotentWebhookEvent(sql, {
     eventId,
     eventType,

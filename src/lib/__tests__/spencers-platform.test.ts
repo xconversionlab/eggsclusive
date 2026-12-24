@@ -593,8 +593,12 @@ test("health endpoints, Razorpay verification helpers, and vendor schema behave 
   assert.equal(authHealthBody.smsConfigured, true);
   assert.equal(authHealthBody.authSecretConfigured, true);
 
-  // Verify Razorpay stays disabled while signature & idempotency primitives validate properly
+  // Without live credentials, the prepaid gateway stays unavailable; signatures remain verified.
   assert.equal(razorpayMod.RAZORPAY_PAYMENTS_ENABLED, false);
+  setEnv({ RAZORPAY_KEY_ID: "rzp_live_example_not_real", RAZORPAY_KEY_SECRET: "example-not-real", RAZORPAY_WEBHOOK_SECRET: "example-not-real" });
+  const enabledHealth = await nativeRoute.Route.options.server.handlers.GET({request:new Request("https://example.test/api/native/health")});
+  assert.equal((await enabledHealth.json()).onlinePaymentsEnabled, true);
+  setEnv({RAZORPAY_KEY_ID:undefined, RAZORPAY_KEY_SECRET:undefined, RAZORPAY_WEBHOOK_SECRET:undefined});
   const rzpSecret = "rzp_test_key_secret_123456";
   const rzpOrderId = "order_Test123";
   const rzpPaymentId = "pay_Test456";
